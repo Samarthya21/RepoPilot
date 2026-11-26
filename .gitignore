@@ -1,0 +1,53 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.venv/
+ENV/
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual environments
+.env
+.venv/
+env/
+venv/
+
+# Testing & Coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local Data and Repos
+data/repos/*
+!data/repos/.gitkeep
+data/vector_store/*
+!data/vector_store/.gitkeep
+
+# IDEs
+.idea/
+.vscode/
+*.swp
+*.swo
+RepoPilot.iml
+
+# OS files
+.DS_Store
+Thumbs.db

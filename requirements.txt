@@ -1,0 +1,34 @@
+# FastAPI & Web Server
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+pydantic>=2.9.0
+pydantic-settings>=2.6.0
+python-dotenv>=1.0.1
+httpx>=0.27.0
+
+# LLM Providers (Free Tiers)
+google-genai>=0.1.1
+groq>=0.11.0
+tenacity>=9.0.0
+
+# Model Context Protocol (MCP) Official SDK
+mcp>=1.1.0
+
+# Code Filtering, Git & Safety
+pathspec>=0.12.1
+
+# AST Code Parsing & Chunking
+tree-sitter>=0.23.0
+tree-sitter-language-pack>=0.2.0
+
+# Local Embeddings & Vector Store (Zero Cloud Cost)
+fastembed>=0.4.0
+chromadb>=0.5.15
+
+# Background Queue & Worker
+rq>=1.16.0
+redis>=5.1.0
+
+# Testing
+pytest>=8.3.0
+pytest-asyncio>=0.24.0
