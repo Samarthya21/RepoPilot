@@ -28,6 +28,7 @@ class Settings(BaseSettings):
 
     # Embedding & RAG Settings
     embedding_model: str = Field(default="BAAI/bge-small-en-v1.5", alias="EMBEDDING_MODEL")
+    data_dir: Path = Field(default=Path("./data"), alias="DATA_DIR")
     vector_db_dir: Path = Field(default=Path("./data/vector_store"), alias="VECTOR_DB_DIR")
     repos_dir: Path = Field(default=Path("./data/repos"), alias="REPOS_DIR")
 

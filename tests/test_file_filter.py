@@ -99,3 +99,23 @@ def test_gitignore_matching(test_repo):
     tmp_file = test_repo / "src" / "test.tmp"
     tmp_file.write_text("temp data")
     assert should_index(tmp_file, test_repo) is False
+
+
+def test_extensionless_allowed_filenames(test_repo):
+    """Verify standard files without extension like README, LICENSE, Dockerfile are indexed."""
+    readme_no_ext = test_repo / "README"
+    readme_no_ext.write_text("Hello World!")
+    assert should_index(readme_no_ext, test_repo) is True
+
+    license_file = test_repo / "LICENSE"
+    license_file.write_text("MIT License")
+    assert should_index(license_file, test_repo) is True
+
+    dockerfile = test_repo / "Dockerfile"
+    dockerfile.write_text("FROM alpine:latest")
+    assert should_index(dockerfile, test_repo) is True
+
+    # An unknown extensionless binary file or random word shouldn't pass
+    unknown = test_repo / "random_unknown_file"
+    unknown.write_text("random")
+    assert should_index(unknown, test_repo) is False

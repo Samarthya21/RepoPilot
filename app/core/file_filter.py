@@ -62,6 +62,29 @@ ALLOWED_EXTENSIONS: Set[str] = {
     ".rst",
 }
 
+# Standard repository files that typically have no extension
+ALLOWED_FILENAMES: Set[str] = {
+    "readme",
+    "license",
+    "licence",
+    "copying",
+    "dockerfile",
+    "makefile",
+    "gnumakefile",
+    "authors",
+    "contributing",
+    "changelog",
+    "changes",
+    "history",
+    "notice",
+    "install",
+    "todo",
+    "procfile",
+    "gemfile",
+    "containerfile",
+    "vagrantfile",
+}
+
 # Specific noisy, minified, or lock files to exclude
 EXCLUDED_FILENAMES: Set[str] = {
     "package-lock.json",
@@ -183,9 +206,9 @@ def should_index(
     if lower_name.endswith(".min.js") or lower_name.endswith(".min.css") or lower_name.endswith(".map"):
         return False
 
-    # 4. Extension allowlist
+    # 4. Extension or standard filename allowlist
     suffix = resolved_file.suffix.lower()
-    if suffix not in ALLOWED_EXTENSIONS:
+    if lower_name not in ALLOWED_FILENAMES and suffix not in ALLOWED_EXTENSIONS:
         return False
 
     # 5. File size ceiling

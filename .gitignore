@@ -40,6 +40,10 @@ data/repos/*
 !data/repos/.gitkeep
 data/vector_store/*
 !data/vector_store/.gitkeep
+data/tree_sitter_cache/
+*.db
+*.db-wal
+*.db-shm
 
 # IDEs
 .idea/

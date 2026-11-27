@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>RepoChat — Chat with Any GitHub Repository</title>
+    <link rel="stylesheet" href="/static/styles.css">
+    <!-- Marked.js for fast markdown parsing -->
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <!-- Highlight.js for code syntax highlighting -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+</head>
+<body>
+    <div class="app-container">
+        <!-- Top Navigation Bar -->
+        <header class="app-header">
+            <div class="logo-group">
+                <span class="logo-icon">⚡</span>
+                <div class="logo-text">
+                    <h1>RepoChat</h1>
+                    <span class="tagline">Explore Codebases with AI Agents & MCP</span>
+                </div>
+            </div>
+            
+            <div class="header-status">
+                <div id="active-repo-badge" class="badge repo-badge">
+                    <span class="status-dot dot-inactive"></span>
+                    <span id="active-repo-name">No Repo Loaded</span>
+                </div>
+                <div id="index-status-badge" class="badge status-ready" style="display: none;">
+                    <span>Ready for Chat</span>
+                </div>
+            </div>
+        </header>
+
+        <!-- Main Content Area -->
+        <main class="main-layout">
+            <!-- Sidebar / Control Panel -->
+            <aside class="sidebar">
+                <div class="card repo-loader-card">
+                    <h2>Load Public Repository</h2>
+                    <p class="subtitle">Enter a GitHub repository URL to clone and chat.</p>
+                    
+                    <form id="load-repo-form">
+                        <div class="input-wrapper">
+                            <input 
+                                type="url" 
+                                id="repo-url-input" 
+                                placeholder="https://github.com/owner/repo" 
+                                required
+                            />
+                        </div>
+                        <button type="submit" id="load-btn" class="btn btn-primary">
+                            <span id="load-btn-text">Load Repository</span>
+                            <span id="load-btn-spinner" class="spinner" style="display: none;"></span>
+                        </button>
+                    </form>
+
+                    <div id="load-feedback" class="feedback-msg" style="display: none;"></div>
+
+                    <div class="quick-examples">
+                        <span class="quick-title">Quick Try:</span>
+                        <div class="quick-pills">
+                            <button class="pill-btn" data-url="local://sample_repo">sample_repo (Local)</button>
+                            <button class="pill-btn" data-url="https://github.com/octocat/Hello-World">octocat/Hello-World</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="card repo-info-card" id="repo-info-card" style="display: none;">
+                    <h3>Repository Details</h3>
+                    <div class="info-row">
+                        <span class="info-label">Repo ID:</span>
+                        <span id="info-repo-id" class="info-val">-</span>
+                    </div>
+                    <div class="info-row">
+                        <span class="info-label">Commit SHA:</span>
+                        <span id="info-commit-sha" class="info-val code-font">-</span>
+                    </div>
+                    <div class="info-row">
+                        <span class="info-label">Indexed Files:</span>
+                        <span id="info-files-count" class="info-val">-</span>
+                    </div>
+                    <div class="info-row">
+                        <span class="info-label">Status:</span>
+                        <span id="info-status" class="info-val text-success">Unlocked</span>
+                    </div>
+                </div>
+
+                <div class="card hint-card">
+                    <h3>💡 How it works</h3>
+                    <ul class="hint-list">
+                        <li><strong>Safe Clone:</strong> Cloned in seconds using shallow <code>--depth 1</code>.</li>
+                        <li><strong>Instant Chat:</strong> Chat unlocks immediately with file reading and regex tools.</li>
+                        <li><strong>Strict Citations:</strong> Answers cite exact file paths and line numbers <code>[path:line-range]</code>.</li>
+                    </ul>
+                </div>
+            </aside>
+
+            <!-- Chat Container -->
+            <section class="chat-section">
+                <div class="messages-container" id="messages-container">
+                    <!-- Initial Welcome Greeting -->
+                    <div class="message-row agent-row">
+                        <div class="avatar">🤖</div>
+                        <div class="message-bubble agent-bubble">
+                            <h3>Welcome to RepoChat!</h3>
+                            <p>I am your code mentor and architectural analyst. Load a public GitHub repository using the sidebar, or click <strong>sample_repo (Local)</strong> to test immediately.</p>
+                            <p>Once loaded, ask me anything about the codebase: architecture, specific functions, security checks, or design patterns!</p>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Input Footer -->
+                <div class="chat-input-wrapper">
+                    <div class="suggested-prompts" id="suggested-prompts">
+                        <button class="prompt-chip">What is the high-level architecture?</button>
+                        <button class="prompt-chip">How does authentication work?</button>
+                        <button class="prompt-chip">Show me the file outline of main components</button>
+                    </div>
+
+                    <form id="chat-form" class="chat-form">
+                        <textarea 
+                            id="user-input" 
+                            rows="2" 
+                            placeholder="Ask a question about the repository... (Shift+Enter for new line)"
+                            disabled
+                        ></textarea>
+                        <button type="submit" id="send-btn" class="btn btn-send" disabled>
+                            <span>Send</span>
+                        </button>
+                    </form>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <script src="/static/app.js"></script>
+</body>
+</html>

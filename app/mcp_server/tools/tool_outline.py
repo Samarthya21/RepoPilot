@@ -92,7 +92,7 @@ def get_file_outline(repo_id: str, file_path: str) -> str:
     ext = target.suffix.lower()
     if ext == ".py":
         outlines = _get_python_outline(content)
-    elif ext in (".md", ".markdown"):
+    elif ext in (".md", ".markdown") or target.name.lower().startswith("readme"):
         outlines = _get_markdown_outline(content)
     else:
         outlines = _get_regex_outline(content)
