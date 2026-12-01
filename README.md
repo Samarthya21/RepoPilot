@@ -79,7 +79,7 @@ Visit `http://127.0.0.1:8000` in your browser.
 - [x] **Sprint 1: Local MCP Server + Terminal Agent (V1)** (Security helpers, MCP read-only tools, terminal agent loop, citations, benchmark suite)
 - [x] **Sprint 2: Web UI + Cloning (V2)** (FastAPI routes, safe git clone, instant chat unlock, SSE streaming UI)
 - [x] **Sprint 3: Queue + Worker + Indexing Pipeline (V3a)** (Redis queue, Tree-sitter AST chunker, FastEmbed embeddings, ChromaDB storage)
-- [ ] **Sprint 4: Semantic Search on MCP + Status-Aware Agent (V3b)** (Semantic search tool, status-aware tool fallback)
+- [x] **Sprint 4: Semantic Search on MCP + Status-Aware Agent (V3b)** (Semantic search tool, status-aware tool fallback)
 - [ ] **Sprint 5: Live Progress + Caching + Polish (V4)** (Real-time progress badge, commit SHA caching, clickable citations)
 - [ ] **Sprint 6: Hardening, Security Review & Wrap-Up** (Security audit, 10-question evaluation benchmark, one-command launch)
 

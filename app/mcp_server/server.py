@@ -7,6 +7,7 @@ from app.mcp_server.tools.tool_tree import get_tree as _get_tree
 from app.mcp_server.tools.tool_grep import grep_search as _grep_search
 from app.mcp_server.tools.tool_read import read_file as _read_file
 from app.mcp_server.tools.tool_outline import get_file_outline as _get_file_outline
+from app.mcp_server.tools.tool_semantic import semantic_search as _semantic_search
 
 # Initialize the FastMCP server instance
 mcp_server = FastMCP(
@@ -19,6 +20,7 @@ TOOL_REGISTRY: dict[str, Callable[..., str]] = {
     "grep_search": _grep_search,
     "read_file": _read_file,
     "get_file_outline": _get_file_outline,
+    "semantic_search": _semantic_search,
 }
 
 
@@ -66,6 +68,12 @@ def read_file(
 def get_file_outline(repo_id: str, file_path: str) -> str:
     """Extract structural symbols (classes, functions, markdown headers) with line numbers."""
     return _get_file_outline(repo_id=repo_id, file_path=file_path)
+
+
+@mcp_server.tool()
+def semantic_search(repo_id: str, query: str, top_k: int = 5) -> str:
+    """Search indexed code vectors semantically by natural language concept or query."""
+    return _semantic_search(repo_id=repo_id, query=query, top_k=top_k)
 
 
 def execute_tool(name: str, arguments: dict[str, Any]) -> str:
@@ -180,6 +188,28 @@ def get_tool_definitions() -> list[dict[str, Any]]:
                     },
                 },
                 "required": ["repo_id", "file_path"],
+            },
+        },
+        {
+            "name": "semantic_search",
+            "description": "Performs semantic similarity search across indexed code vectors using natural language queries. Returns code chunks with exact file paths, line ranges, and symbol names. Status-aware: informs you if indexing is still in progress.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "repo_id": {
+                        "type": "string",
+                        "description": "The repository identifier.",
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "Natural language query describing what code or concept to search for.",
+                    },
+                    "top_k": {
+                        "type": "integer",
+                        "description": "Maximum number of semantically relevant code chunks to return (default 5).",
+                    },
+                },
+                "required": ["repo_id", "query"],
             },
         },
     ]

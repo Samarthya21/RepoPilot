@@ -205,6 +205,9 @@ stateDiagram-v2
 | **2026-11-27 (Sprint 3)** | FastEmbed ONNX CPU embeddings with workspace caching | Zero cost, runs entirely on CPU without PyTorch overhead (~67MB model vs 2GB PyTorch). Pre-caching in workspace prevents sandbox permission errors on Windows. | SentenceTransformers with PyTorch, OpenAI Embeddings API | FastEmbed produces 384-dimensional dense vectors with sub-10ms inference per chunk. |
 | **2026-11-27 (Sprint 3)** | Tree-sitter AST Chunking with Markdown header & line fallback | AST chunking preserves function, class, and method integrity. Prefixing each chunk with `File: {path} | Symbol: {symbol}` provides rich semantic context for vector retrieval. | Fixed-size character window chunking | Fixed character slicing splits code mid-statement and loses structural context. |
 | **2026-11-27 (Sprint 3)** | Deterministic Chunk IDs (`SHA256`) for idempotent indexing | Chunk ID is a deterministic hash of `repo_id:file_path:start_line:end_line:content_hash`. Re-running or resuming indexing replaces identical chunks in ChromaDB without duplicating data. | Random UUID4 | Retrying failed jobs would accumulate duplicate vectors in the database. |
+| **2026-11-30 (Sprint 4)** | Status-aware `semantic_search` tool rather than dynamic tool unregistration | Keeping `semantic_search` registered constantly in the MCP schema avoids prompt/schema thrashing across turns; instead, the tool body inspects index state and returns an informative status message (e.g. `indexing 50% complete, fall back to grep`) during indexing. | Dynamically hide `semantic_search` from tool definitions until ready | Hiding tools creates inconsistent schema hashes for caching, whereas status-aware responses teach the agent how to proceed without tool-call exceptions. |
+| **2026-11-30 (Sprint 4)** | Dynamic system prompt injection of indexing status | Injects active indexing state directly into `build_system_prompt()` each turn, explicitly directing the agent when to use `semantic_search` (conceptual/architectural queries) vs `grep_search` (exact symbols/regex). | Only inform agent via tool observation error | Injecting into the system prompt guides tool selection *before* the first tool call is wasted. |
+| **2026-11-30 (Sprint 4)** | Formatted bracketed citations `[path:start-end]` in semantic hits | Embedding the citation format directly in each semantic search hit header (`[src/auth.py:18-25] | Symbol: hash_password`) prompts the LLM to reproduce the exact citation in its final answer without extra parsing layers. | Plain text search hit output | Plain text requires the LLM to invent or estimate line coordinates, risking hallucination. |
 
 ---
 
@@ -246,7 +249,8 @@ RepoPilot/
 │   │       ├── tool_tree.py     # get_tree (budget & filter aware directory hierarchy)
 │   │       ├── tool_grep.py     # grep_search (safe regex, capped to 50 results)
 │   │       ├── tool_read.py     # read_file (line-numbered, bounded range, capped)
-│   │       └── tool_outline.py  # get_file_outline (AST/regex symbols & line numbers)
+│   │       ├── tool_outline.py  # get_file_outline (AST/regex symbols & line numbers)
+│   │       └── tool_semantic.py # semantic_search (status-aware vector similarity search)
 │   │
 │   ├── agent/                # Agent Reasoning & LLM Provider Abstraction
 │   │   ├── __init__.py       # Agent package marker
@@ -294,7 +298,9 @@ RepoPilot/
     ├── test_routes.py        # FastAPI endpoints and SSE chat streaming
     ├── test_chunker.py       # AST chunking, markdown splitting, deterministic IDs
     ├── test_vector_store.py  # ChromaDB persistent upsert & semantic similarity search
-    └── test_worker_pipeline.py # Background queue, worker processing, and idempotency
+    ├── test_worker_pipeline.py # Background queue, worker processing, and idempotency
+    ├── test_semantic_search.py # Status-aware semantic_search MCP tool tests
+    └── test_status_aware_agent.py # Agent status-awareness and tool selection tests
 ```
 
 ---
@@ -385,6 +391,20 @@ RepoPilot/
   - **Description:** Core worker task. Filters eligible files (`filter_repository_files`), parses AST chunks (`chunk_file`), generates embeddings, upserts to ChromaDB, and updates progress in state store after every file.
 
 
+### Module: `app.mcp_server.tools.tool_semantic`
+- **Function `semantic_search(repo_id: str, query: str, top_k: int = 5) -> str`**
+  - **Signature:** `def semantic_search(repo_id: str, query: str, top_k: int = 5) -> str`
+  - **Description:** Status-aware natural language code search over vector embeddings.
+  - **Logic:** Checks repository indexing status in `get_state_store()`. If status is `not_started`, `queued`, `indexing`, or `failed`, returns an informative message with progress percentage and file counts, instructing the agent to fall back to `grep_search` and `read_file`. If `ready`, invokes ChromaDB similarity search, formats hits with bracketed line citations (`[file:start-end]`), and enforces output size limits.
+  - **Inputs:** `repo_id` (str), `query` (str), `top_k` (int, default 5).
+  - **Outputs:** Formatted string of code chunks with file paths, lines, and symbol names.
+
+### Module: `app.agent.prompts`
+- **Function `build_system_prompt(repo_id: str, index_status: Optional[dict[str, Any]]) -> str`**
+  - **Signature:** `def build_system_prompt(repo_id: str = "", index_status: Optional[dict[str, Any]] = None) -> str`
+  - **Description:** Generates dynamic system prompt with prompt injection defenses, citation requirements, and index status-aware search strategy.
+  - **Logic:** Injects explicit guidance based on index state. When `ready`, guides agent to use `semantic_search` for concepts/architecture and `grep_search` for exact definitions. When `indexing`, warns agent not to rely on incomplete vectors and mandates fallback to `grep_search`, `get_tree`, and `read_file`.
+
 ### Module: `app.api.routes_chat`
 - **Function `sse_agent_stream(repo_id: str, user_query: str, history) -> AsyncGenerator[str, None]`**
   - **Signature:** `async def sse_agent_stream(...) -> AsyncGenerator[str, None]`
@@ -421,6 +441,24 @@ RepoPilot/
   - `event: tool_call`: Notifies the UI in real time as the agent invokes tools (`read_file`, `get_tree`, `grep_search`), displaying stylish animated tool pills.
   - `event: answer`: Returns the synthesized answer, markdown formatting, and citations.
   - `event: error`: Reports any rate-limit or tool failures gracefully.
+
+### 4. Status-Aware Tooling & Graceful Cold-Start Degradation
+- **The Problem:** The user can start chatting within seconds of clone completion, but the vector indexing worker may take 10-30 seconds to chunk and embed all files into ChromaDB. If the agent calls `semantic_search` while the vector store is empty or partially populated, it could return misleading or missing results, or throw an exception.
+- **The Solution:**
+  1. `semantic_search` remains registered in the MCP tool schema at all times (preventing LLM schema thrashing).
+  2. The tool inspects `get_state_store().get_status(repo_id)` before querying ChromaDB.
+  3. If status is `indexing`, `queued`, `not_started`, or `failed`, the tool gracefully returns a status-aware explanation (e.g. `Semantic indexing is 45% complete (9/20 files processed). Please fall back to grep_search and read_file`).
+  4. The ReAct agent receives this observation, naturally adapts its reasoning, and switches to `grep_search` and `read_file` without failing the turn.
+
+### 5. Hybrid Search Strategy: Semantic vs. Lexical
+- **Dynamic System Prompt Guidance:** `build_system_prompt()` injects live indexing state into the agent's instructions before each turn.
+- **When to Use `semantic_search`:**
+  - Conceptual questions: *"How does authentication work?"*, *"Where is payment processing handled?"*
+  - Architectural understanding: *"Explain the high-level workflow of this service."*
+  - Natural language exploration when symbol or function names are unknown.
+- **When to Use `grep_search`:**
+  - Exact string/regex matching: variable names, class names (`class AuthService`), method signatures (`def hash_password`), import statements (`import hashlib`), and specific error codes.
+- **Combined Best Practice:** The agent uses `semantic_search` to pinpoint candidate files and symbols, then invokes `read_file` to inspect the exact line ranges before generating a grounded answer with verified line citations `[file:start-end]`.
 
 ---
 
@@ -597,12 +635,74 @@ Or run the Sprint 3 RAG & Queue test suite specifically:
      ```
    - *Expected:* Worker picks up the job cleanly, re-indexes without creating duplicate chunks or errors, and finishes in `ready` state with 100% progress.
 
+### Sprint 4: `semantic_search` on MCP + Status-Aware Agent (2026-11-30)
+- **Status-Aware `semantic_search` Tool:** Implemented `app/mcp_server/tools/tool_semantic.py` querying ChromaDB collections when `ready`, or returning graceful guidance with percentage progress (`indexing 45% complete: 9/20 files processed`) when not ready.
+- **MCP Server Registration:** Registered `semantic_search` in `TOOL_REGISTRY`, decorated with `@mcp_server.tool()`, and exposed typed JSON schema definitions in `get_tool_definitions()`.
+- **Status-Aware System Prompt Generation:** Upgraded `app/agent/prompts.py` to dynamically construct system instructions based on `index_status`. Explicitly guides the LLM to use `semantic_search` for concepts/architecture and `grep_search` for exact definitions/regex when `ready`, and mandates fallback to `grep_search`, `get_tree`, and `read_file` during `indexing`.
+- **Wired Index Status into Agent & Chat Loops:** Updated `run_agent_turn` in `app/agent/agent_loop.py` and `sse_agent_stream` in `app/api/routes_chat.py` to supply real-time repository status from `get_state_store()`.
+- **Exact Citation Headers in Vector Hits:** Embedded `[file_path:start_line-end_line]` directly into semantic hit headers, ensuring the LLM extracts and reproduces valid citations.
+- **Authored Comprehensive Sprint 4 Test Suite:** Added `tests/test_semantic_search.py` (status handling, citations, query edge cases) and `tests/test_status_aware_agent.py` (prompt guidance and mocked agent tool selection), achieving 13 passing tests.
+- **Files Touched:**
+  - `DESIGN.md`
+  - `README.md`
+  - `app/mcp_server/tools/tool_semantic.py`
+  - `app/mcp_server/server.py`
+  - `app/agent/prompts.py`
+  - `app/agent/agent_loop.py`
+  - `app/api/routes_chat.py`
+  - `tests/test_semantic_search.py`
+  - `tests/test_status_aware_agent.py`
+
+---
+
+## 11. How to Test
+
+### Automated Tests
+Run the complete pytest test suite:
+```powershell
+.venv\Scripts\python.exe -m pytest tests/ -v
+```
+
+Or run the Sprint 4 Semantic Search & Agent test suite specifically:
+```powershell
+.venv\Scripts\python.exe -m pytest tests/test_semantic_search.py tests/test_status_aware_agent.py -v
+```
+
+### Manual Verification Checklist (Sprint 4: Side-by-Side Comparison)
+
+#### Scenario A: Chat During Indexing (Fallback to Grep & Tree)
+1. **Prepare a Repository in "Indexing" State:**
+   In PowerShell, set state to indexing:
+   ```powershell
+   .venv\Scripts\python.exe -c "from app.worker.state_store import get_state_store; get_state_store().set_status('sample_repo', state='indexing', progress=40, files_done=2, files_total=5)"
+   ```
+2. **Ask a Conceptual Question in Terminal Chat or Web UI:**
+   ```powershell
+   .venv\Scripts\python.exe -m app.agent.terminal_chat --repo sample_repo --mock
+   ```
+   Or visit `http://127.0.0.1:8000/` and ask: *"How does authentication and password hashing work?"*
+   - *Expected:* The agent's prompt instructs it that indexing is at 40%. The agent calls `grep_search` (e.g. for `password` or `hash`) or `get_tree`, reads `[src/auth.py:18-32]`, and answers factually with line citations without stalling or failing!
+
+#### Scenario B: Chat After Indexing is Ready (Semantic Search Active)
+1. **Prepare Repository in "Ready" State:**
+   In PowerShell, index or set state to ready:
+   ```powershell
+   .venv\Scripts\python.exe -c "from app.worker.state_store import get_state_store; get_state_store().set_status('sample_repo', state='ready', progress=100, files_done=4, files_total=4)"
+   ```
+2. **Ask the Same Conceptual Question:**
+   Ask: *"How does authentication and password hashing work?"*
+   - *Expected:* The agent receives guidance that semantic search is READY. The agent immediately calls `semantic_search` with query `"how does authentication and password hashing work"`.
+   - The tool returns `[src/auth.py:18-25]` (`AuthService.hash_password`) and `[src/auth.py:27-30]` (`AuthService.verify_password`).
+   - The agent synthesizes a mentor-grade response with citations `[src/auth.py:18-25]` and `[src/auth.py:27-30]`.
+
 ---
 
 ## 12. Known Issues and Future Ideas
 
 - **Known Issues:**
-  - FastEmbed downloads ONNX weights (~67MB) on very first run; pre-cached into workspace to prevent offline timeouts.
-- **Future Ideas (Sprint 4):**
-  - Expose `semantic_search` tool over MCP server connected to ChromaDB.
-  - Make agent status-aware (checking index status before deciding between `grep_search` and `semantic_search`).
+  - None in Sprint 4.
+- **Future Ideas (Sprint 5: Live Progress + Caching + Polish - V4):**
+  - Add live SSE progress badge in Web UI (`Indexing codebase for semantic search... (40%)` -> turning green `Semantic Search Ready`).
+  - Commit-SHA caching using `git ls-remote` (skip re-clone and re-index if commit SHA hasn't changed).
+  - Clickable citation pills in chat UI that open a modal or view the exact file lines.
+  - Reset repo button in UI.

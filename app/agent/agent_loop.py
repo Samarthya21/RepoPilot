@@ -8,8 +8,9 @@ from app.config import settings
 from app.agent.llm_interface import BaseLLMClient, LLMMessage, ToolCall
 from app.agent.gemini_client import GeminiClient
 from app.agent.groq_client import GroqClient
-from app.agent.prompts import SYSTEM_PROMPT
+from app.agent.prompts import build_system_prompt
 from app.mcp_server.server import execute_tool, get_tool_definitions
+from app.worker.state_store import get_state_store
 
 CITATION_REGEX = re.compile(r"\[([a-zA-Z0-9_\-\.\/]+):(\d+)(?:-(\d+))?\]")
 
@@ -40,6 +41,7 @@ def run_agent_turn(
     repo_id: str,
     user_query: str,
     history: Optional[list[LLMMessage]] = None,
+    index_status: Optional[dict[str, Any]] = None,
     on_tool_call: Optional[Callable[[str, dict[str, Any]], None]] = None,
     client: Optional[BaseLLMClient] = None,
 ) -> AgentResult:
@@ -49,6 +51,7 @@ def run_agent_turn(
         repo_id: Target repository identifier.
         user_query: User's question or instruction.
         history: Optional existing conversation message history.
+        index_status: Optional indexing status dict (if None, looked up automatically).
         on_tool_call: Optional callback invoked when a tool is called (for UI/CLI logging).
         client: Optional pre-configured LLM client instance (for testing).
 
@@ -58,8 +61,15 @@ def run_agent_turn(
     llm = client or get_llm_client()
     tools = get_tool_definitions()
 
+    if index_status is None and repo_id:
+        try:
+            index_status = get_state_store().get_status(repo_id)
+        except Exception:
+            index_status = None
+
+    system_prompt = build_system_prompt(repo_id=repo_id, index_status=index_status)
     messages: list[LLMMessage] = []
-    messages.append(LLMMessage(role="system", content=SYSTEM_PROMPT))
+    messages.append(LLMMessage(role="system", content=system_prompt))
 
     # Add existing conversation history if provided
     if history:

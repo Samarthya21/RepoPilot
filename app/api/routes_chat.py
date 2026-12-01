@@ -13,6 +13,7 @@ from app.agent.agent_loop import run_agent_turn
 from app.agent.llm_interface import LLMMessage
 from app.core.git_service import get_repository_info
 from app.core.exceptions import InvalidRepoIdError
+from app.worker.state_store import get_state_store
 
 router = APIRouter(prefix="/chat", tags=["Chat"])
 
@@ -37,6 +38,7 @@ async def sse_agent_stream(
     repo_id: str,
     user_query: str,
     history: Optional[list[LLMMessage]] = None,
+    index_status: Optional[dict[str, Any]] = None,
 ) -> AsyncGenerator[str, None]:
     """Execute the ReAct agent in a background thread and stream progress via SSE."""
     event_queue: queue.Queue = queue.Queue()
@@ -57,6 +59,7 @@ async def sse_agent_stream(
                 repo_id=repo_id,
                 user_query=user_query,
                 history=history,
+                index_status=index_status,
                 on_tool_call=on_tool_callback,
             )
             event_queue.put(
@@ -118,11 +121,16 @@ async def chat_with_repo(payload: ChatRequest):
                 LLMMessage(role=item.role, content=item.content)
             )
 
+    # Retrieve current semantic index status
+    state_store = get_state_store()
+    index_status = state_store.get_status(payload.repo_id)
+
     return StreamingResponse(
         sse_agent_stream(
             repo_id=payload.repo_id,
             user_query=payload.message,
             history=formatted_history,
+            index_status=index_status,
         ),
         media_type="text/event-stream",
         headers={
