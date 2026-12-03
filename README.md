@@ -13,8 +13,16 @@ RepoChat is an educational, zero-cost web application designed to demonstrate th
 ## Demo & Screenshots
 
 ### Video Walkthroughs
-- **End-to-End Walkthrough** (Cloning a public repo, instant chat unlock, MCP tools, and citations): [Watch `demo-repo-pilot.mp4`](assests/repo_pilot_assests/demo-repo-pilot.mp4)
-- **Background Indexing & Semantic Search** (Live indexing progress and vector retrieval): [Watch `demo-repo-pilot-semantic_search.mp4`](assests/repo_pilot_assests/demo-repo-pilot-semantic_search.mp4)
+- **End-to-End Walkthrough** (Cloning a public repo, instant chat unlock, MCP tools, and citations): 
+
+https://github.com/user-attachments/assets/1b6545d1-d78e-4762-b6f8-774906bdbb73
+
+
+
+- **Background Indexing & Semantic Search** (Live indexing progress and vector retrieval): 
+
+https://github.com/user-attachments/assets/9c15b31d-acb6-412e-ae5b-1aab678503e9
+
 
 ### Screenshots
 
@@ -34,17 +42,6 @@ Real-time SSE streaming of MCP tool calls (`get_tree`, `read_file`) and clickabl
 Asking conceptual questions returns verified, line-cited facts directly from the inspected repository files.
 ![Grounded Query Response](assests/repo_pilot_assests/query2.png)
 
----
-
-## Zero-Cost Guarantee
-
-- **LLM:** Google Gemini API free tier (default) or Groq free tier. **Zero credit card required.**
-- **Embeddings:** Runs locally on CPU via `FastEmbed` (`BAAI/bge-small-en-v1.5`). 100% free, runs offline.
-- **Vector DB:** Local embedded storage via `ChromaDB` (persisted on disk).
-- **Queue:** Local Redis (via Docker or native).
-- **Cloning:** Standard `git` CLI against public repositories.
-
----
 
 ## Quickstart Guide
 
@@ -106,20 +103,6 @@ Visit `http://127.0.0.1:8000` in your browser.
 .\.venv\Scripts\python.exe -m pytest tests/ -v
 .\.venv\Scripts\python.exe eval/eval_repo.py
 ```
-
----
-
-## Sprint Roadmap
-
-- [x] **Sprint 0: Plan and Setup** (Architecture, directory layout, environment, `.env.example`, `DESIGN.md`, smoke tests)
-- [x] **Sprint 1: Local MCP Server + Terminal Agent (V1)** (Security helpers, MCP read-only tools, terminal agent loop, citations, benchmark suite)
-- [x] **Sprint 2: Web UI + Cloning (V2)** (FastAPI routes, safe git clone, instant chat unlock, SSE streaming UI)
-- [x] **Sprint 3: Queue + Worker + Indexing Pipeline (V3a)** (Redis queue, Tree-sitter AST chunker, FastEmbed embeddings, ChromaDB storage)
-- [x] **Sprint 4: Semantic Search on MCP + Status-Aware Agent (V3b)** (Semantic search tool, status-aware tool fallback)
-- [x] **Sprint 5: Live Progress + Caching + Polish (V4)** (Real-time progress badge, commit SHA caching, clickable citations, reset repo, rate-limit UI)
-- [x] **Sprint 6: Hardening, Security Review & Wrap-Up** (Security audit, 10-question evaluation benchmark, one-command launch)
-
----
 
 ## Architecture Highlights
 
