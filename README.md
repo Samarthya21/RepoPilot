@@ -10,6 +10,32 @@ RepoChat is an educational, zero-cost web application designed to demonstrate th
 
 ---
 
+## Demo & Screenshots
+
+### Video Walkthroughs
+- **End-to-End Walkthrough** (Cloning a public repo, instant chat unlock, MCP tools, and citations): [Watch `demo-repo-pilot.mp4`](assests/repo_pilot_assests/demo-repo-pilot.mp4)
+- **Background Indexing & Semantic Search** (Live indexing progress and vector retrieval): [Watch `demo-repo-pilot-semantic_search.mp4`](assests/repo_pilot_assests/demo-repo-pilot-semantic_search.mp4)
+
+### Screenshots
+
+#### 1. Home Screen
+Clean dark interface ready to load any public GitHub URL or local sample repository.
+![RepoChat Home Screen](assests/repo_pilot_assests/home_screen.png)
+
+#### 2. Repository Loaded & Commit-SHA Cache Hit
+Instant chat unlock with commit-SHA caching (`git ls-remote`), green `Semantic Search Ready` status badge, and `Re-index` / `Reset Repo` controls.
+![Repository Loaded and Cached](assests/repo_pilot_assests/loading_repository.png)
+
+#### 3. Architecture Query with Live MCP Tool Pills & Citations
+Real-time SSE streaming of MCP tool calls (`get_tree`, `read_file`) and clickable `[README:1-1]` line citations.
+![Architecture Query Response](assests/repo_pilot_assests/query1.png)
+
+#### 4. Grounded Answers Without Hallucination
+Asking conceptual questions returns verified, line-cited facts directly from the inspected repository files.
+![Grounded Query Response](assests/repo_pilot_assests/query2.png)
+
+---
+
 ## Zero-Cost Guarantee
 
 - **LLM:** Google Gemini API free tier (default) or Groq free tier. **Zero credit card required.**
@@ -95,6 +121,9 @@ Visit `http://127.0.0.1:8000` in your browser.
 
 ---
 
-## Architectural Documentation
+## Architecture Highlights
 
-For full architecture diagrams, sequence flows, problem solutions, security models, and the decision log, refer to [DESIGN.md](file:///c:/Users/SamarthyaAlok/Desktop/RepoPilot/DESIGN.md).
+- **FastAPI + SSE Backend (`app/api/`):** Validates GitHub URLs, performs hardened shallow clones (`--depth 1`, hooks disabled, NTFS-safe fallback), and streams live `tool_call` / `answer` events.
+- **Custom MCP Tool Server (`app/mcp_server/`):** Exposes strictly read-only sandboxed tools (`get_tree`, `grep_search`, `read_file`, `get_file_outline`, `semantic_search`) guarded by `Path.resolve()` + `Path.is_relative_to()`.
+- **Local RAG & Background Worker (`app/rag/`, `app/worker/`, `run_worker.py`):** AST chunking via Tree-sitter (`tree-sitter-language-pack`), local CPU embeddings via FastEmbed (`BAAI/bge-small-en-v1.5`), ChromaDB persistence, and Redis RQ (with zero-setup SQLite WAL fallback).
+- **Status-Aware ReAct Agent (`app/agent/`):** Swappable Gemini / Groq client with retry backoff, context pruning, prompt-injection delimiters (`<untrusted_repo_content>`), and strict `[file:lines]` citations.

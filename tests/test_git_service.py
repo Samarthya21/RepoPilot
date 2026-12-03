@@ -121,3 +121,59 @@ def test_clone_repository_size_cap_enforcement(tmp_path, monkeypatch):
 
     # Ensure target directory was cleaned up
     assert not (repos_dir / "huge_repo").exists()
+
+
+def test_ntfs_safe_path_filtering():
+    """Verify NTFS invalid characters and reserved device names are detected."""
+    from app.core.git_service import _is_ntfs_safe_path
+
+    assert _is_ntfs_safe_path("src/main.py") is True
+    assert _is_ntfs_safe_path("README.md") is True
+    assert _is_ntfs_safe_path("samarthyaalok_07:25.pdf") is False
+    assert _is_ntfs_safe_path("docs/file?.txt") is False
+    assert _is_ntfs_safe_path("CON.txt") is False
+    assert _is_ntfs_safe_path("trailing_dot.") is False
+
+
+def test_clone_recovers_from_ntfs_checkout_failure(tmp_path, monkeypatch):
+    """Verify clone recovers valid files when checkout hits an NTFS invalid filename."""
+    repos_dir = tmp_path / "repos"
+    repos_dir.mkdir()
+    monkeypatch.setattr(settings, "repos_dir", repos_dir)
+
+    checkout_inputs = []
+
+    def mock_subprocess_run(cmd, **kwargs):
+        mock_res = MagicMock()
+        if cmd[:2] == ["git", "clone"]:
+            target_dir = Path(cmd[-1])
+            (target_dir / ".git").mkdir(parents=True, exist_ok=True)
+            mock_res.returncode = 128
+            mock_res.stderr = "error: invalid path 'samarthyaalok_07:25.pdf'\nfatal: unable to checkout working tree"
+            return mock_res
+        if cmd[:2] == ["git", "ls-tree"]:
+            mock_res.returncode = 0
+            mock_res.stdout = b"README.md\x00samarthyaalok_07:25.pdf\x00src/index.js\x00"
+            return mock_res
+        if cmd[:2] == ["git", "checkout"]:
+            checkout_inputs.append(kwargs.get("input", b""))
+            target_dir = repos_dir / "Samarthya21_Portfolio-2024-feb"
+            (target_dir / "README.md").write_text("# Portfolio")
+            (target_dir / "src").mkdir(exist_ok=True)
+            (target_dir / "src" / "index.js").write_text("console.log(1);")
+            mock_res.returncode = 0
+            return mock_res
+        if cmd[:2] == ["git", "rev-parse"]:
+            mock_res.returncode = 0
+            mock_res.stdout = "deadbeef1234\n"
+            return mock_res
+        mock_res.returncode = 0
+        return mock_res
+
+    with patch("subprocess.run", side_effect=mock_subprocess_run):
+        res = clone_repository("https://github.com/Samarthya21/Portfolio-2024-feb", force_reclone=True)
+
+    assert res["repo_id"] == "Samarthya21_Portfolio-2024-feb"
+    assert res["skipped_files"] == ["samarthyaalok_07:25.pdf"]
+    assert res["file_count"] == 2
+    assert checkout_inputs == [b"README.md\x00src/index.js\x00"]

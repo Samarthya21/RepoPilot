@@ -52,6 +52,7 @@ class RepoResponse(BaseModel):
     cache_key: Optional[str] = None
     cached: bool
     commit_changed: bool = False
+    skipped_files: list[str] = Field(default_factory=list)
     file_count: int
     status: str
     message: str
@@ -111,6 +112,10 @@ def load_repository(payload: RepoCloneRequest) -> Any:
             msg = "Repository loaded from disk cache! Background indexing queued."
         else:
             msg = "Repository cloned successfully! Chat unlocked."
+
+        skipped = data.get("skipped_files") or []
+        if skipped:
+            msg += f" (Skipped {len(skipped)} NTFS-incompatible file(s): {', '.join(skipped[:3])})"
 
         return {**data, "message": msg, "index_status": current_status}
 

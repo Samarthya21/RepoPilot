@@ -37,8 +37,15 @@ def run_worker(single_run: bool = False, poll_interval: float = 1.0) -> None:
         logger.info("Starting Redis RQ worker on queue 'repo_indexer' (Connection: %s)...", settings.redis_url)
         from rq import SimpleWorker  # SimpleWorker is Windows-safe (no os.fork)
 
-        worker = SimpleWorker(["repo_indexer"], connection=queue.client)
-        worker.work(burst=single_run)
+        while _RUNNING:
+            try:
+                worker = SimpleWorker(["repo_indexer"], connection=queue.client)
+                worker.work(burst=single_run)
+                if single_run or not _RUNNING:
+                    break
+            except Exception as rq_err:
+                logger.warning("Redis RQ worker interrupted (%s). Retrying in 2s...", rq_err)
+                time.sleep(2.0)
         return
 
     # SQLite queue loop (zero-dependency Windows and local fallback)

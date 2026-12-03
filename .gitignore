@@ -45,12 +45,13 @@ data/tree_sitter_cache/
 *.db-wal
 *.db-shm
 
-# IDEs
+# IDEs & Local Design Notes
 .idea/
 .vscode/
 *.swp
 *.swo
 RepoPilot.iml
+DESIGN.md
 
 # OS files
 .DS_Store

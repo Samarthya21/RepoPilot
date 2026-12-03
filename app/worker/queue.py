@@ -208,8 +208,12 @@ def get_queue() -> BaseQueue:
     try:
         import redis
 
-        client = redis.from_url(settings.redis_url, socket_timeout=1.0)
-        client.ping()
+        # Short timeout only for reachability probe; RQ blocking BLPOP requires socket_timeout=None
+        probe = redis.from_url(settings.redis_url, socket_connect_timeout=1.0, socket_timeout=1.0)
+        probe.ping()
+        probe.close()
+
+        client = redis.from_url(settings.redis_url, socket_connect_timeout=2.0, socket_timeout=None)
         logger.info("Connected to Redis at %s for RQ background queue.", settings.redis_url)
         _QUEUE_INSTANCE = RedisRqQueue(client)
         return _QUEUE_INSTANCE

@@ -21,6 +21,13 @@ GITHUB_URL_REGEX = re.compile(
     r"^https:\/\/github\.com\/([a-zA-Z0-9_\-\.]+)\/([a-zA-Z0-9_\-\.]+?)(?:\.git)?$"
 )
 
+_NTFS_FORBIDDEN_CHARS = set('<>:"|?*')
+_NTFS_RESERVED_NAMES = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+
 # Registry caching known cloned repositories in memory
 _REPO_REGISTRY: dict[str, dict[str, Any]] = {}
 
@@ -129,6 +136,68 @@ def _safe_rmtree(path: Path) -> None:
     """Safely delete a directory tree including read-only .git files."""
     if path.exists():
         shutil.rmtree(path, onerror=_handle_remove_readonly)
+
+
+def _is_ntfs_safe_path(rel_path: str) -> bool:
+    """Return True if every segment of rel_path is valid on Windows NTFS filesystems."""
+    for seg in rel_path.replace("\\", "/").split("/"):
+        if not seg:
+            continue
+        if any(ord(c) < 32 or c in _NTFS_FORBIDDEN_CHARS for c in seg):
+            return False
+        if seg.endswith(" ") or seg.endswith("."):
+            return False
+        stem = seg.split(".", 1)[0].upper()
+        if stem in _NTFS_RESERVED_NAMES:
+            return False
+    return True
+
+
+def _recover_windows_checkout(target_dir: Path) -> list[str]:
+    """Recover a cloned repo whose checkout failed due to NTFS-invalid filenames.
+
+    Keeps `core.protectNTFS` enabled, skips only illegal filenames (e.g. colons),
+    and checks out all valid paths safely via stdin `--pathspec-from-file=-`.
+
+    Returns:
+        List of skipped invalid paths.
+    """
+    ls_res = subprocess.run(
+        ["git", "ls-tree", "-r", "-z", "--name-only", "HEAD"],
+        cwd=str(target_dir),
+        capture_output=True,
+        timeout=15,
+        shell=False,
+        check=True,
+    )
+    all_paths = [
+        p.decode("utf-8", errors="replace")
+        for p in ls_res.stdout.split(b"\x00")
+        if p
+    ]
+    valid_paths = [p for p in all_paths if _is_ntfs_safe_path(p)]
+    skipped_paths = [p for p in all_paths if not _is_ntfs_safe_path(p)]
+
+    if valid_paths:
+        pathspec_bytes = b"\x00".join(p.encode("utf-8") for p in valid_paths) + b"\x00"
+        subprocess.run(
+            ["git", "checkout", "HEAD", "--pathspec-from-file=-", "--pathspec-file-nul"],
+            cwd=str(target_dir),
+            input=pathspec_bytes,
+            capture_output=True,
+            timeout=30,
+            shell=False,
+            check=True,
+        )
+
+    if skipped_paths:
+        logger.warning(
+            "Skipped %d NTFS-incompatible path(s) during checkout in %s: %s",
+            len(skipped_paths),
+            target_dir,
+            skipped_paths[:10],
+        )
+    return skipped_paths
 
 
 def get_remote_commit_sha(url: str) -> Optional[str]:
@@ -270,10 +339,24 @@ def clone_repository(url: str, force_reclone: bool = False) -> dict[str, Any]:
         _safe_rmtree(target_dir)
         raise RepoSecurityError(f"Failed to execute git clone: {e}")
 
+    skipped_ntfs_paths: list[str] = []
     if result.returncode != 0:
-        _safe_rmtree(target_dir)
         error_msg = result.stderr.strip() or "Unknown error"
-        raise RepoSecurityError(f"Git clone failed: {error_msg}")
+        is_checkout_err = (
+            (target_dir / ".git").exists()
+            and ("unable to checkout working tree" in error_msg.lower() or "invalid path" in error_msg.lower())
+        )
+        recovered = False
+        if is_checkout_err:
+            try:
+                skipped_ntfs_paths = _recover_windows_checkout(target_dir)
+                recovered = True
+            except Exception as rec_err:
+                logger.warning("Partial checkout recovery failed for %s: %s", target_dir, rec_err)
+
+        if not recovered:
+            _safe_rmtree(target_dir)
+            raise RepoSecurityError(f"Git clone failed: {error_msg}")
 
     # Enforce maximum disk size limit
     size_mb = get_dir_size_mb(target_dir)
@@ -297,6 +380,7 @@ def clone_repository(url: str, force_reclone: bool = False) -> dict[str, Any]:
         "cache_key": cache_key,
         "cached": False,
         "commit_changed": commit_changed,
+        "skipped_files": skipped_ntfs_paths,
         "file_count": len(eligible_files),
         "status": "ready",
         "local_path": str(target_dir),
