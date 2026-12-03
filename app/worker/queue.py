@@ -40,6 +40,10 @@ class BaseQueue(ABC):
         """Mark job as failed with an error message."""
         pass
 
+    def cancel_repo_jobs(self, repo_id: str) -> None:
+        """Cancel or remove queued jobs for a given repository."""
+        pass
+
 
 class SqliteJobQueue(BaseQueue):
     """Process-safe transactional job queue using SQLite WAL mode.
@@ -150,6 +154,14 @@ class SqliteJobQueue(BaseQueue):
             )
             conn.commit()
         logger.warning("Job %s failed: %s", job_id, error)
+
+    def cancel_repo_jobs(self, repo_id: str) -> None:
+        with self._get_connection() as conn:
+            conn.execute(
+                "DELETE FROM background_jobs WHERE repo_id = ?",
+                (repo_id,),
+            )
+            conn.commit()
 
 
 class RedisRqQueue(BaseQueue):

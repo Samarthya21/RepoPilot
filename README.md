@@ -54,21 +54,31 @@ GEMINI_API_KEY=your_gemini_key_here
 ```
 
 ### 4. Run the Application
-Start the FastAPI server:
+**Option A — One-Command Launcher (Windows PowerShell):**
 ```powershell
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+.\dev.ps1
 ```
 
-In a separate terminal, start the background indexing worker:
+**Option B — Run Web Server & Worker Separately:**
 ```powershell
+# Terminal 1 (Web UI & API)
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+
+# Terminal 2 (Background Indexing Worker)
 .\.venv\Scripts\python.exe run_worker.py
+```
+
+*(Optional)* Start Redis via Docker if you prefer Redis + RQ over the zero-config SQLite queue fallback:
+```powershell
+docker compose up -d redis
 ```
 
 Visit `http://127.0.0.1:8000` in your browser.
 
-### 5. Run Automated Tests
+### 5. Run Automated Tests & Evaluation Benchmark
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests/ -v
+.\.venv\Scripts\python.exe eval/eval_repo.py
 ```
 
 ---
@@ -80,8 +90,8 @@ Visit `http://127.0.0.1:8000` in your browser.
 - [x] **Sprint 2: Web UI + Cloning (V2)** (FastAPI routes, safe git clone, instant chat unlock, SSE streaming UI)
 - [x] **Sprint 3: Queue + Worker + Indexing Pipeline (V3a)** (Redis queue, Tree-sitter AST chunker, FastEmbed embeddings, ChromaDB storage)
 - [x] **Sprint 4: Semantic Search on MCP + Status-Aware Agent (V3b)** (Semantic search tool, status-aware tool fallback)
-- [ ] **Sprint 5: Live Progress + Caching + Polish (V4)** (Real-time progress badge, commit SHA caching, clickable citations)
-- [ ] **Sprint 6: Hardening, Security Review & Wrap-Up** (Security audit, 10-question evaluation benchmark, one-command launch)
+- [x] **Sprint 5: Live Progress + Caching + Polish (V4)** (Real-time progress badge, commit SHA caching, clickable citations, reset repo, rate-limit UI)
+- [x] **Sprint 6: Hardening, Security Review & Wrap-Up** (Security audit, 10-question evaluation benchmark, one-command launch)
 
 ---
 

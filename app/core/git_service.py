@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 from typing import Any, Optional
@@ -11,7 +12,7 @@ from typing import Any, Optional
 from app.config import settings
 from app.core.exceptions import RepoSecurityError
 from app.core.security import validate_repo_id
-from app.core.file_filter import filter_repository_files
+from app.core.file_filter import clear_gitignore_cache, filter_repository_files
 
 logger = logging.getLogger(__name__)
 
@@ -115,8 +116,51 @@ def get_commit_sha(repo_dir: Path) -> str:
         return "unknown"
 
 
+def _handle_remove_readonly(func: Any, path: str, exc: Any) -> None:
+    """Clear read-only attributes (common inside .git/objects on Windows) and retry removal."""
+    try:
+        os.chmod(path, stat.S_IWRITE)
+        func(path)
+    except Exception:
+        pass
+
+
+def _safe_rmtree(path: Path) -> None:
+    """Safely delete a directory tree including read-only .git files."""
+    if path.exists():
+        shutil.rmtree(path, onerror=_handle_remove_readonly)
+
+
+def get_remote_commit_sha(url: str) -> Optional[str]:
+    """Query the remote HEAD commit SHA via `git ls-remote` without cloning.
+
+    Returns the 40-character commit hash if reachable, or None if offline/unreachable.
+    """
+    try:
+        result = subprocess.run(
+            ["git", "ls-remote", "--", url, "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            shell=False,
+            check=False,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            # Format: "<sha>\tHEAD"
+            first_line = result.stdout.strip().splitlines()[0]
+            sha = first_line.split()[0].strip()
+            if len(sha) >= 7:
+                return sha
+    except Exception as e:
+        logger.debug("Remote commit lookup skipped for %s: %s", url, e)
+    return None
+
+
 def clone_repository(url: str, force_reclone: bool = False) -> dict[str, Any]:
     """Safely clone a public GitHub repository with depth 1 and disabled hooks.
+
+    Supports commit-SHA caching via `git ls-remote`: if the local clone matches
+    the upstream HEAD commit SHA, both re-cloning and re-indexing are skipped.
 
     Security controls enforced:
       1. Strict HTTPS GitHub URL validation
@@ -131,7 +175,7 @@ def clone_repository(url: str, force_reclone: bool = False) -> dict[str, Any]:
         force_reclone: Whether to delete and re-clone if directory already exists.
 
     Returns:
-        Dictionary containing repository metadata, commit hash, and status.
+        Dictionary containing repository metadata, commit hash, cache key, and status.
 
     Raises:
         RepoSecurityError: If validation fails, clone times out, or size exceeds budget.
@@ -143,30 +187,51 @@ def clone_repository(url: str, force_reclone: bool = False) -> dict[str, Any]:
     if not target_dir.is_relative_to(repo_root_base):
         raise RepoSecurityError(f"Target path traversal detected for repo_id '{repo_id}'.")
 
-    # If repository already exists on disk
+    canonical_clone_url = f"https://github.com/{owner}/{repo_name}.git"
+    commit_changed = False
+
+    # If repository already exists on disk, check commit-SHA cache
     if target_dir.exists() and not force_reclone:
-        commit_sha = get_commit_sha(target_dir)
-        eligible_files = filter_repository_files(target_dir)
-        repo_data = {
-            "repo_id": repo_id,
-            "owner": owner,
-            "repo": repo_name,
-            "url": f"https://github.com/{owner}/{repo_name}",
-            "commit_sha": commit_sha,
-            "cached": True,
-            "file_count": len(eligible_files),
-            "status": "ready",
-            "local_path": str(target_dir),
-        }
-        _REPO_REGISTRY[repo_id] = repo_data
-        return repo_data
+        local_sha = get_commit_sha(target_dir)
+        remote_sha = get_remote_commit_sha(canonical_clone_url)
+
+        if remote_sha and local_sha != "unknown" and remote_sha != local_sha:
+            logger.info(
+                "New commit detected for %s/%s (local=%s, remote=%s). Refreshing clone...",
+                owner,
+                repo_name,
+                local_sha[:8],
+                remote_sha[:8],
+            )
+            _safe_rmtree(target_dir)
+            clear_gitignore_cache(target_dir)
+            commit_changed = True
+        else:
+            eligible_files = filter_repository_files(target_dir)
+            cache_key = f"{owner}/{repo_name}@{local_sha}"
+            repo_data = {
+                "repo_id": repo_id,
+                "owner": owner,
+                "repo": repo_name,
+                "url": f"https://github.com/{owner}/{repo_name}",
+                "commit_sha": local_sha,
+                "cache_key": cache_key,
+                "cached": True,
+                "commit_changed": False,
+                "file_count": len(eligible_files),
+                "status": "ready",
+                "local_path": str(target_dir),
+            }
+            _REPO_REGISTRY[repo_id] = repo_data
+            return repo_data
 
     # If re-cloning, remove previous directory
     if target_dir.exists() and force_reclone:
-        shutil.rmtree(target_dir, ignore_errors=True)
+        _safe_rmtree(target_dir)
+        clear_gitignore_cache(target_dir)
+        commit_changed = True
 
     settings.repos_dir.mkdir(parents=True, exist_ok=True)
-    canonical_clone_url = f"https://github.com/{owner}/{repo_name}.git"
 
     # Hardened git clone command with hooks disabled
     clone_cmd = [
@@ -197,26 +262,23 @@ def clone_repository(url: str, force_reclone: bool = False) -> dict[str, Any]:
             env=clone_env,
         )
     except subprocess.TimeoutExpired:
-        if target_dir.exists():
-            shutil.rmtree(target_dir, ignore_errors=True)
+        _safe_rmtree(target_dir)
         raise RepoSecurityError(
             f"Git clone operation timed out after 30 seconds for '{canonical_clone_url}'."
         )
     except Exception as e:
-        if target_dir.exists():
-            shutil.rmtree(target_dir, ignore_errors=True)
+        _safe_rmtree(target_dir)
         raise RepoSecurityError(f"Failed to execute git clone: {e}")
 
     if result.returncode != 0:
-        if target_dir.exists():
-            shutil.rmtree(target_dir, ignore_errors=True)
+        _safe_rmtree(target_dir)
         error_msg = result.stderr.strip() or "Unknown error"
         raise RepoSecurityError(f"Git clone failed: {error_msg}")
 
     # Enforce maximum disk size limit
     size_mb = get_dir_size_mb(target_dir)
     if size_mb > settings.max_clone_size_mb:
-        shutil.rmtree(target_dir, ignore_errors=True)
+        _safe_rmtree(target_dir)
         raise RepoSecurityError(
             f"Repository exceeds maximum allowable size cap of {settings.max_clone_size_mb} MB "
             f"(actual size: {size_mb:.1f} MB)."
@@ -224,6 +286,7 @@ def clone_repository(url: str, force_reclone: bool = False) -> dict[str, Any]:
 
     commit_sha = get_commit_sha(target_dir)
     eligible_files = filter_repository_files(target_dir)
+    cache_key = f"{owner}/{repo_name}@{commit_sha}"
 
     repo_data = {
         "repo_id": repo_id,
@@ -231,7 +294,9 @@ def clone_repository(url: str, force_reclone: bool = False) -> dict[str, Any]:
         "repo": repo_name,
         "url": f"https://github.com/{owner}/{repo_name}",
         "commit_sha": commit_sha,
+        "cache_key": cache_key,
         "cached": False,
+        "commit_changed": commit_changed,
         "file_count": len(eligible_files),
         "status": "ready",
         "local_path": str(target_dir),
@@ -241,23 +306,53 @@ def clone_repository(url: str, force_reclone: bool = False) -> dict[str, Any]:
     return repo_data
 
 
+def delete_repository(repo_id: str, preserve_sample: bool = True) -> dict[str, Any]:
+    """Delete a repository's cloned directory (unless preserved sample) and clear registry."""
+    clean_id = validate_repo_id(repo_id)
+    target_dir = (settings.repos_dir / clean_id).resolve()
+    repo_root_base = settings.repos_dir.resolve()
+
+    if not target_dir.is_relative_to(repo_root_base):
+        raise RepoSecurityError(f"Target path traversal detected for repo_id '{clean_id}'.")
+
+    _REPO_REGISTRY.pop(clean_id, None)
+    clear_gitignore_cache(target_dir)
+
+    disk_deleted = False
+    if target_dir.exists():
+        if preserve_sample and clean_id == "sample_repo":
+            disk_deleted = False
+        else:
+            _safe_rmtree(target_dir)
+            disk_deleted = not target_dir.exists()
+
+    return {"repo_id": clean_id, "disk_deleted": disk_deleted}
+
+
 def get_repository_info(repo_id: str) -> Optional[dict[str, Any]]:
     """Retrieve metadata for a loaded repository."""
-    # Check in-memory registry
+    target_dir = (settings.repos_dir / repo_id).resolve()
+
+    # Check in-memory registry (verify path still matches & exists on disk)
     if repo_id in _REPO_REGISTRY:
-        return _REPO_REGISTRY[repo_id]
+        cached_info = _REPO_REGISTRY[repo_id]
+        if cached_info.get("local_path") == str(target_dir) and target_dir.exists():
+            return cached_info
+        _REPO_REGISTRY.pop(repo_id, None)
 
     # Check local filesystem
-    target_dir = (settings.repos_dir / repo_id).resolve()
     if target_dir.exists() and target_dir.is_dir():
         commit_sha = get_commit_sha(target_dir)
         eligible = filter_repository_files(target_dir)
+        owner = repo_id.split("_", 1)[0] if "_" in repo_id else "local"
+        repo_name = repo_id.split("_", 1)[1] if "_" in repo_id else repo_id
         info = {
             "repo_id": repo_id,
-            "owner": repo_id.split("_")[0] if "_" in repo_id else "local",
-            "repo": repo_id.split("_")[1] if "_" in repo_id else repo_id,
+            "owner": owner,
+            "repo": repo_name,
             "url": f"local://{repo_id}",
             "commit_sha": commit_sha,
+            "cache_key": f"{owner}/{repo_name}@{commit_sha}",
             "cached": True,
             "file_count": len(eligible),
             "status": "ready",

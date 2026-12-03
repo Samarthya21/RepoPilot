@@ -12,7 +12,8 @@ from pydantic import BaseModel, Field
 from app.agent.agent_loop import run_agent_turn
 from app.agent.llm_interface import LLMMessage
 from app.core.git_service import get_repository_info
-from app.core.exceptions import InvalidRepoIdError
+from app.core.security import validate_repo_id
+from app.core.exceptions import InvalidRepoIdError, LLMProviderError, RateLimitExceededError
 from app.worker.state_store import get_state_store
 
 router = APIRouter(prefix="/chat", tags=["Chat"])
@@ -73,11 +74,39 @@ async def sse_agent_stream(
                     },
                 }
             )
+        except RateLimitExceededError as e:
+            event_queue.put(
+                {
+                    "event": "error",
+                    "data": {
+                        "code": "rate_limit",
+                        "error": (
+                            "Free-tier AI rate limit or high demand reached (HTTP 429/503). "
+                            "Retries were exhausted—please wait ~30 seconds and ask again, "
+                            "or switch LLM_PROVIDER (gemini <-> groq) in .env."
+                        ),
+                        "details": str(e),
+                    },
+                }
+            )
+        except LLMProviderError as e:
+            event_queue.put(
+                {
+                    "event": "error",
+                    "data": {
+                        "code": "provider_error",
+                        "error": str(e),
+                    },
+                }
+            )
         except Exception as e:
             event_queue.put(
                 {
                     "event": "error",
-                    "data": {"error": f"{type(e).__name__}: {str(e)}"},
+                    "data": {
+                        "code": "internal_error",
+                        "error": f"{type(e).__name__}: {str(e)}",
+                    },
                 }
             )
         finally:
@@ -106,11 +135,16 @@ async def sse_agent_stream(
 @router.post("", response_class=StreamingResponse)
 async def chat_with_repo(payload: ChatRequest):
     """Send a query to the agent and receive a real-time SSE stream of tool invocations and answers."""
-    repo = get_repository_info(payload.repo_id)
+    try:
+        clean_repo_id = validate_repo_id(payload.repo_id)
+    except InvalidRepoIdError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+    repo = get_repository_info(clean_repo_id)
     if not repo:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Repository '{payload.repo_id}' not found. Please load the repository first.",
+            detail=f"Repository '{clean_repo_id}' not found. Please load the repository first.",
         )
 
     # Convert request history into LLMMessage objects
@@ -123,11 +157,11 @@ async def chat_with_repo(payload: ChatRequest):
 
     # Retrieve current semantic index status
     state_store = get_state_store()
-    index_status = state_store.get_status(payload.repo_id)
+    index_status = state_store.get_status(clean_repo_id)
 
     return StreamingResponse(
         sse_agent_stream(
-            repo_id=payload.repo_id,
+            repo_id=clean_repo_id,
             user_query=payload.message,
             history=formatted_history,
             index_status=index_status,

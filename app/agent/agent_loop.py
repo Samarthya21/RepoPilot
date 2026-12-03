@@ -37,6 +37,33 @@ def extract_citations(text: str) -> list[str]:
     return [match.group(0) for match in CITATION_REGEX.finditer(text)]
 
 
+def _trim_context_budget(
+    messages: list[LLMMessage],
+    max_total_chars: int = 60000,
+) -> None:
+    """Prune oldest tool observation contents in-place if total context exceeds budget.
+
+    Preserves the system prompt, user prompt, and the most recent tool observations.
+    """
+    total_chars = sum(len(m.content or "") for m in messages)
+    if total_chars <= max_total_chars:
+        return
+
+    # Replace oldest tool results (skip index 0..1 and keep the latest 2 messages untouched)
+    for idx in range(2, max(2, len(messages) - 2)):
+        if total_chars <= max_total_chars:
+            break
+        msg = messages[idx]
+        if msg.role == "tool" and msg.content and "[Earlier tool output omitted" not in msg.content:
+            saved = len(msg.content)
+            msg.content = (
+                f"<untrusted_repo_content source=\"{msg.name or 'tool'}\">\n"
+                "[Earlier tool output omitted to stay within context budget]\n"
+                "</untrusted_repo_content>"
+            )
+            total_chars -= max(0, saved - len(msg.content))
+
+
 def run_agent_turn(
     repo_id: str,
     user_query: str,
@@ -151,6 +178,8 @@ def run_agent_turn(
                     content=wrapped_observation,
                 )
             )
+
+        _trim_context_budget(messages)
 
     # If maximum iterations reached without a final answer, force a synthesis turn
     messages.append(

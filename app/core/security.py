@@ -78,3 +78,17 @@ def safe_resolve(repo_id: str, requested_path: str = "") -> Path:
         )
 
     return target
+
+
+def ensure_non_sensitive_repo_file(target: Path, repo_root: Path) -> None:
+    """Block direct reads of .git internals and .env secret files inside a repository."""
+    try:
+        rel_parts = target.resolve().relative_to(repo_root.resolve()).parts
+    except ValueError as e:
+        raise PathEscapeError("Target file is outside repository root.") from e
+
+    if any(part == ".git" for part in rel_parts):
+        raise PathEscapeError("Access to internal '.git' metadata is forbidden.")
+
+    if rel_parts and rel_parts[-1].lower().startswith(".env"):
+        raise PathEscapeError("Access to environment/secret '.env*' files is forbidden.")

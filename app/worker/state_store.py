@@ -29,10 +29,14 @@ class BaseStateStore:
         files_total: int,
         chunks_total: int = 0,
         error: Optional[str] = None,
+        commit_sha: Optional[str] = None,
     ) -> None:
         raise NotImplementedError
 
     def get_status(self, repo_id: str) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def clear_status(self, repo_id: str) -> None:
         raise NotImplementedError
 
 
@@ -54,6 +58,7 @@ class RedisStateStore(BaseStateStore):
         files_total: int,
         chunks_total: int = 0,
         error: Optional[str] = None,
+        commit_sha: Optional[str] = None,
     ) -> None:
         key = self._key(repo_id)
         payload = {
@@ -64,6 +69,7 @@ class RedisStateStore(BaseStateStore):
             "files_total": str(files_total),
             "chunks_total": str(chunks_total),
             "error": error or "",
+            "commit_sha": commit_sha or "",
             "updated_at": _now_iso(),
         }
         self.client.hset(key, mapping=payload)
@@ -80,6 +86,7 @@ class RedisStateStore(BaseStateStore):
                 "files_total": 0,
                 "chunks_total": 0,
                 "error": None,
+                "commit_sha": None,
                 "updated_at": _now_iso(),
             }
         return {
@@ -90,8 +97,12 @@ class RedisStateStore(BaseStateStore):
             "files_total": int(data.get("files_total", 0)),
             "chunks_total": int(data.get("chunks_total", 0)),
             "error": data.get("error") if data.get("error") else None,
+            "commit_sha": data.get("commit_sha") if data.get("commit_sha") else None,
             "updated_at": data.get("updated_at", _now_iso()),
         }
+
+    def clear_status(self, repo_id: str) -> None:
+        self.client.delete(self._key(repo_id))
 
 
 class SqliteStateStore(BaseStateStore):
@@ -120,10 +131,15 @@ class SqliteStateStore(BaseStateStore):
                     files_total INTEGER NOT NULL,
                     chunks_total INTEGER NOT NULL,
                     error TEXT,
+                    commit_sha TEXT,
                     updated_at TEXT NOT NULL
                 )
                 """
             )
+            # Safely migrate existing tables lacking commit_sha column
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(index_status)").fetchall()}
+            if "commit_sha" not in cols:
+                conn.execute("ALTER TABLE index_status ADD COLUMN commit_sha TEXT")
             conn.commit()
 
     def set_status(
@@ -135,13 +151,14 @@ class SqliteStateStore(BaseStateStore):
         files_total: int,
         chunks_total: int = 0,
         error: Optional[str] = None,
+        commit_sha: Optional[str] = None,
     ) -> None:
         now = _now_iso()
         with self._get_connection() as conn:
             conn.execute(
                 """
-                INSERT INTO index_status (repo_id, state, progress, files_done, files_total, chunks_total, error, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO index_status (repo_id, state, progress, files_done, files_total, chunks_total, error, commit_sha, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(repo_id) DO UPDATE SET
                     state=excluded.state,
                     progress=excluded.progress,
@@ -149,16 +166,17 @@ class SqliteStateStore(BaseStateStore):
                     files_total=excluded.files_total,
                     chunks_total=excluded.chunks_total,
                     error=excluded.error,
+                    commit_sha=COALESCE(excluded.commit_sha, index_status.commit_sha),
                     updated_at=excluded.updated_at
                 """,
-                (repo_id, state, progress, files_done, files_total, chunks_total, error, now),
+                (repo_id, state, progress, files_done, files_total, chunks_total, error, commit_sha, now),
             )
             conn.commit()
 
     def get_status(self, repo_id: str) -> dict[str, Any]:
         with self._get_connection() as conn:
             cursor = conn.execute(
-                "SELECT repo_id, state, progress, files_done, files_total, chunks_total, error, updated_at FROM index_status WHERE repo_id = ?",
+                "SELECT repo_id, state, progress, files_done, files_total, chunks_total, error, commit_sha, updated_at FROM index_status WHERE repo_id = ?",
                 (repo_id,),
             )
             row = cursor.fetchone()
@@ -171,6 +189,7 @@ class SqliteStateStore(BaseStateStore):
                     "files_total": 0,
                     "chunks_total": 0,
                     "error": None,
+                    "commit_sha": None,
                     "updated_at": _now_iso(),
                 }
             return {
@@ -181,8 +200,14 @@ class SqliteStateStore(BaseStateStore):
                 "files_total": row["files_total"],
                 "chunks_total": row["chunks_total"],
                 "error": row["error"],
+                "commit_sha": row["commit_sha"],
                 "updated_at": row["updated_at"],
             }
+
+    def clear_status(self, repo_id: str) -> None:
+        with self._get_connection() as conn:
+            conn.execute("DELETE FROM index_status WHERE repo_id = ?", (repo_id,))
+            conn.commit()
 
 
 _STATE_STORE: Optional[BaseStateStore] = None

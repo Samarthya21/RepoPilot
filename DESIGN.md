@@ -43,7 +43,7 @@ flowchart TD
         MCPServer --> ToolGrep["grep_search"]
         MCPServer --> ToolRead["read_file"]
         MCPServer --> ToolOutline["get_file_outline"]
-        MCPServer --> ToolSemantic["semantic_search (Sprint 4)"]
+        MCPServer --> ToolSemantic["semantic_search"]
     end
 
     AgentController -->|Invokes Tools via MCP Registry| MCPServer
@@ -51,15 +51,15 @@ flowchart TD
     
     GitService -->|Clones --depth 1| LocalStorage[("Local Disk (data/repos/)")]
     
-    RouterRepo -->|Enqueues Indexing Job (Sprint 3)| RedisQueue["Redis Queue (RQ)"]
+    RouterRepo -->|Enqueues Indexing Job| RedisQueue["Queue (Redis RQ / SQLite WAL)"]
     
-    subgraph Background Worker ["Worker Process (app/worker/run_worker.py)"]
-        Worker["RQ Worker Task"]
+    subgraph Background Worker ["Worker Process (run_worker.py)"]
+        Worker["Worker Task"]
         Worker --> FileFilter["File Filter (should_index)"]
         Worker --> Chunker["Tree-sitter AST Chunker"]
         Worker --> EmbeddingEngine["FastEmbed (ONNX CPU)"]
         Worker --> VectorDB[("ChromaDB (data/vector_store/)")]
-        Worker -->|Updates state & progress| RedisState[("Redis State Store")]
+        Worker -->|Updates state & progress| RedisState[("State Store (Redis / SQLite WAL)")]
     end
     
     RedisQueue --> Worker
@@ -78,40 +78,43 @@ sequenceDiagram
     participant UI as Web UI (app.js)
     participant API as FastAPI Backend (/repos)
     participant Git as Git CLI
-    participant Queue as Redis Queue (Sprint 3)
-    participant Worker as Background Worker (Sprint 3)
+    participant Queue as Queue (Redis RQ / SQLite)
+    participant Worker as Background Worker (run_worker.py)
     participant VectorDB as ChromaDB
 
     User->>UI: Paste GitHub URL & Click "Load Repository"
     UI->>API: POST /repos {"url": "https://github.com/owner/repo"}
     API->>API: validate_github_url() (Regex, sanitize, reject injection)
-    alt Repository already on disk (cached)
-        API-->>UI: 200 OK {"repo_id", "status": "ready", "cached": true}
-    else Not cached
+    API->>Git: git ls-remote -- <url> HEAD (check commit SHA cache)
+    alt Cached on disk & commit SHA unchanged & index ready
+        API-->>UI: 200 OK {"repo_id", "cached": true, "commit_changed": false}
+        Note over UI,User: Instant cache hit (skips re-clone & re-index)!
+    else New repo or commit SHA changed
         API->>Git: git clone --depth 1 --no-recurse-submodules -c core.hooksPath=/dev/null -- <url>
         Git-->>API: Clone completed (< 3s)
         API->>API: Check disk budget (max 100MB)
         API->>Git: git rev-parse HEAD (get commit SHA)
-        API->>Queue: Enqueue indexing job (repo_id, commit_sha) [Sprint 3]
+        API->>Queue: Enqueue indexing job (repo_id, commit_sha)
         API-->>UI: 200 OK {"repo_id", "status": "ready", "file_count": X}
         Note over UI,User: Chat UNLOCKS immediately!
     end
 
-    par Background Indexing (Sprint 3)
+    par Background Indexing
         Queue->>Worker: Pick up job
         Worker->>Worker: Filter files with should_index()
         Worker->>Worker: Parse AST & extract chunks (Tree-sitter)
-        loop In Batches
+        loop Per File
             Worker->>Worker: Generate embeddings (FastEmbed CPU)
-            Worker->>VectorDB: Upsert chunks with metadata
-            Worker->>Queue: Update progress (e.g. 45%, 90%)
+            Worker->>VectorDB: Upsert chunks with deterministic SHA256 IDs
+            Worker->>Queue: Update progress (state=indexing, progress=X%)
         end
         Worker->>Queue: Set status = "ready" (100%)
-    and User Chatting (Sprint 2)
+    and User Chatting + Live Progress Polling
+        UI->>API: Poll GET /repos/{id}/index-status (shows % -> green Ready)
         User->>UI: "What does this repo do?"
         UI->>API: POST /chat {"repo_id", "message", "history"}
-        API->>API: Agent runs tools (get_tree, read_file)
-        API-->>UI: SSE Stream (tool_call events + final answer + citations)
+        API->>API: Status-aware Agent selects tools (semantic_search / grep / read_file)
+        API-->>UI: SSE Stream (tool_call events + answer + clickable citations)
     end
 ```
 
@@ -208,6 +211,9 @@ stateDiagram-v2
 | **2026-11-30 (Sprint 4)** | Status-aware `semantic_search` tool rather than dynamic tool unregistration | Keeping `semantic_search` registered constantly in the MCP schema avoids prompt/schema thrashing across turns; instead, the tool body inspects index state and returns an informative status message (e.g. `indexing 50% complete, fall back to grep`) during indexing. | Dynamically hide `semantic_search` from tool definitions until ready | Hiding tools creates inconsistent schema hashes for caching, whereas status-aware responses teach the agent how to proceed without tool-call exceptions. |
 | **2026-11-30 (Sprint 4)** | Dynamic system prompt injection of indexing status | Injects active indexing state directly into `build_system_prompt()` each turn, explicitly directing the agent when to use `semantic_search` (conceptual/architectural queries) vs `grep_search` (exact symbols/regex). | Only inform agent via tool observation error | Injecting into the system prompt guides tool selection *before* the first tool call is wasted. |
 | **2026-11-30 (Sprint 4)** | Formatted bracketed citations `[path:start-end]` in semantic hits | Embedding the citation format directly in each semantic search hit header (`[src/auth.py:18-25] | Symbol: hash_password`) prompts the LLM to reproduce the exact citation in its final answer without extra parsing layers. | Plain text search hit output | Plain text requires the LLM to invent or estimate line coordinates, risking hallucination. |
+| **2026-12-01 (Sprint 5)** | Commit-SHA caching via `git ls-remote` with offline fallback | Keying repositories by `owner/repo@commit_sha` allows instant cache hits without re-cloning or re-indexing when unchanged, while gracefully continuing with the local cache if offline. | Always force-recloning or ignoring upstream commits | Adds a fast (<1s) `git ls-remote` call on reload; requires storing `commit_sha` inside `state_store`. |
+| **2026-12-01 (Sprint 5)** | Polling `/index-status` in UI alongside `/index-stream` SSE endpoint | 1-second HTTP polling avoids holding long-lived streaming threads open on single-worker dev servers on Windows, while `/index-stream` stays available for SSE consumers. | Exclusively SSE or WebSockets for status updates | Slightly coarser ~1s UI refresh granularity vs push, negligible latency for multi-second indexing jobs. |
+| **2026-12-01 (Sprint 5)** | Protected `sample_repo` files on `DELETE /repos/{id}` reset | Resets vector collection, job queue, and UI session cleanly without deleting the built-in local `sample_repo` code fixture used by tests and Quick Try. | Deleting all folders unconditionally under `data/repos/` | Keeps local sample fixture intact while deleting external GitHub clones completely. |
 
 ---
 
@@ -230,8 +236,8 @@ RepoPilot/
 │   │
 │   ├── api/                  # REST & SSE endpoint routers
 │   │   ├── __init__.py       # API router package
-│   │   ├── routes_repo.py    # POST /repos, GET /repos, GET /repos/{id}, GET /repos/{id}/index-status, POST /repos/{id}/reindex
-│   │   └── routes_chat.py    # POST /chat (SSE streaming agent responses)
+│   │   ├── routes_repo.py    # POST /repos, GET /repos, GET /repos/{id}, /index-status, /index-stream, /reindex, /file, DELETE /repos/{id}
+│   │   └── routes_chat.py    # POST /chat (SSE streaming agent responses + friendly rate-limit errors)
 │   │
 │   ├── core/                 # Shared security, filtering & git utilities
 │   │   ├── __init__.py       # Core package marker
@@ -279,6 +285,10 @@ RepoPilot/
 │       └── styles.css        # Responsive dark-theme styling
 │
 ├── run_worker.py             # Standalone background worker process CLI (--single-run, --interval)
+├── dev.ps1                   # One-command Windows dev launcher (Worker + FastAPI)
+├── Makefile                  # Make shortcuts (dev, api, worker, redis, test, eval)
+├── eval/
+│   └── eval_repo.py          # 10-question RAG/MCP/Security evaluation benchmark
 ├── data/                     # Local data directory (git-ignored)
 │   ├── repos/                # Cloned git repositories
 │   ├── vector_store/         # ChromaDB persistence files
@@ -300,12 +310,21 @@ RepoPilot/
     ├── test_vector_store.py  # ChromaDB persistent upsert & semantic similarity search
     ├── test_worker_pipeline.py # Background queue, worker processing, and idempotency
     ├── test_semantic_search.py # Status-aware semantic_search MCP tool tests
-    └── test_status_aware_agent.py # Agent status-awareness and tool selection tests
+    ├── test_status_aware_agent.py # Agent status-awareness and tool selection tests
+    └── test_sprint5_features.py # Commit-SHA cache, reset, file preview, context & rate-limit tests
 ```
 
 ---
 
 ## 6. Method/Function Catalog
+
+### Module: `app.core.security`
+- **Function `validate_repo_id(repo_id: str) -> str`**
+  - **Description:** Rejects traversal tokens, slashes, null bytes, and spaces in `repo_id`.
+- **Function `safe_resolve(repo_id: str, requested_path: str = "") -> Path`**
+  - **Description:** Resolves `repo_root / requested_path` and verifies strict containment via `Path.is_relative_to(repo_root)`. Rejects absolute paths, drive letters, null bytes, and symlink escapes.
+- **Function `ensure_non_sensitive_repo_file(target: Path, repo_root: Path) -> None`**
+  - **Description:** Blocks direct reads of `.git/` internals and `.env*` secret files across `read_file`, `get_file_outline`, and `GET /repos/{id}/file`.
 
 ### Module: `app.core.git_service`
 - **Function `validate_github_url(url: str) -> tuple[str, str, str]`**
@@ -319,13 +338,17 @@ RepoPilot/
   - **Description:** Recursively calculates total directory size in megabytes.
 - **Function `get_commit_sha(repo_dir: Path) -> str`**
   - **Description:** Runs `git rev-parse HEAD` with `shell=False` and timeout to obtain commit SHA.
+- **Function `get_remote_commit_sha(url: str) -> Optional[str]`**
+  - **Description:** Queries upstream `HEAD` SHA via `git ls-remote -- <url> HEAD` (`shell=False`, timeout 10s), returning `None` gracefully when offline.
 - **Function `clone_repository(url: str, force_reclone: bool = False) -> dict[str, Any]`**
   - **Signature:** `def clone_repository(url: str, force_reclone: bool = False) -> dict[str, Any]`
-  - **Description:** Executes hardened shallow git clone (`--depth 1`, `--no-recurse-submodules`, `-c core.hooksPath=/dev/null`).
-  - **Logic:** Validates URL, resolves target directory within `settings.repos_dir`, reuses existing clone if cached, runs subprocess clone, enforces size limit ceiling, and caches metadata.
+  - **Description:** Executes hardened shallow git clone (`--depth 1`, `--no-recurse-submodules`, `-c core.hooksPath=/dev/null`) with commit-SHA caching.
+  - **Logic:** Validates URL, checks local clone vs `get_remote_commit_sha()`, returns cache hit (`cached: True, commit_changed: False, cache_key`) if unchanged, or purges & re-clones (`commit_changed: True`) if new commit detected.
   - **Inputs:** `url` (str), `force_reclone` (bool).
-  - **Outputs:** Dict with `repo_id`, `owner`, `repo`, `commit_sha`, `status`, `file_count`.
+  - **Outputs:** Dict with `repo_id`, `owner`, `repo`, `commit_sha`, `cache_key`, `cached`, `commit_changed`, `status`, `file_count`.
   - **Edge Cases:** Raises `RepoSecurityError` if git fails, times out (30s), or exceeds size cap.
+- **Function `delete_repository(repo_id: str, preserve_sample: bool = True) -> dict[str, Any]`**
+  - **Description:** Safely removes a cloned repository from disk (clearing Windows read-only `.git` attributes) and clears registry & gitignore caches, while preserving `sample_repo` by default.
 - **Function `get_repository_info(repo_id: str) -> dict[str, Any] | None`**
   - **Description:** Retrieves metadata for an active or on-disk repository.
 - **Function `list_repositories() -> list[dict[str, Any]]`**
@@ -334,7 +357,7 @@ RepoPilot/
 ### Module: `app.api.routes_repo`
 - **Function `load_repository(payload: RepoCloneRequest) -> RepoResponse`**
   - **Signature:** `@router.post("", response_model=RepoResponse)`
-  - **Description:** Endpoint to validate a GitHub URL and clone the repository, unlocking chat instantly and enqueuing background indexing.
+  - **Description:** Validates GitHub URL, checks commit-SHA cache (`owner/repo@commit_sha`), skips re-clone/re-index when commit & index match, or unlocks chat immediately and enqueues background indexing.
 - **Function `get_repositories() -> list[dict[str, Any]]`**
   - **Signature:** `@router.get("", response_model=list[dict[str, Any]])`
   - **Description:** Endpoint listing all available repositories enriched with real-time indexing status.
@@ -343,10 +366,19 @@ RepoPilot/
   - **Description:** Endpoint retrieving metadata and indexing status for a single repository.
 - **Function `get_repo_index_status(repo_id: str) -> dict[str, Any]`**
   - **Signature:** `@router.get("/{repo_id}/index-status", response_model=dict[str, Any])`
-  - **Description:** Real-time polling endpoint returning state (`queued`, `indexing`, `ready`, `failed`), progress percentage, and file counts.
+  - **Description:** Real-time polling endpoint returning state (`queued`, `indexing`, `ready`, `failed`), progress percentage, commit SHA, and file counts.
+- **Function `stream_repo_index_status(repo_id: str) -> StreamingResponse`**
+  - **Signature:** `@router.get("/{repo_id}/index-stream", response_class=StreamingResponse)`
+  - **Description:** SSE endpoint streaming `progress` events until indexing reaches `ready` or `failed`.
 - **Function `trigger_reindex(repo_id: str) -> dict[str, Any]`**
   - **Signature:** `@router.post("/{repo_id}/reindex", response_model=dict[str, Any])`
   - **Description:** Triggers background reindexing of an existing repository (`force_reindex=True`).
+- **Function `reset_repository(repo_id: str) -> dict[str, Any]`**
+  - **Signature:** `@router.delete("/{repo_id}", response_model=dict[str, Any])`
+  - **Description:** Cancels pending jobs, deletes ChromaDB collection, clears state store, and removes external disk clone.
+- **Function `preview_repository_file(repo_id, path, start_line, end_line, context) -> dict[str, Any]`**
+  - **Signature:** `@router.get("/{repo_id}/file", response_model=dict[str, Any])`
+  - **Description:** Safely resolves `path` via `safe_resolve()`, checks binary status, and returns bounded line-numbered snippet with highlight bounds for UI citation modals.
 
 ### Module: `app.rag.chunker`
 - **Function `generate_chunk_id(repo_id, file_path, start_line, end_line, content) -> str`**
@@ -472,7 +504,18 @@ RepoPilot/
 | **Malicious Git Clone** | Git hooks (`.git/hooks/post-checkout`) executed on clone | `git clone --depth 1 --no-recurse-submodules -c core.hooksPath=/dev/null`. |
 | **Repo Size Bomb** | Massive 20GB repo cloned to crash server | Strict URL validation (GitHub only), clone timeout (30s), max disk size limit (100MB). |
 | **Prompt Injection** | Code contains comments telling LLM to ignore instructions | Tagging repo contents as `<untrusted_repo_content>`; system prompt enforcing passive data boundary. |
-| **Denial of Service** | Infinite tool execution loops | Strict loop iteration ceiling (max 8 turns per chat turn); context window budget caps. |
+| **Sensitive Repo Files** | Agent reads `.git/config` or committed `.env` secrets | `ensure_non_sensitive_repo_file()` rejects `.git/` internals and `.env*` files across `read_file`, `get_file_outline`, and file preview endpoint. |
+| **Frontend XSS** | Malicious repo Markdown or filenames inject `<script>` or `on*=` attributes into UI | `sanitizeRenderedHtml()` strips executable tags (`script`, `iframe`, `object`, `embed`, `form`) and inline `on*`/`javascript:` attributes after `marked.parse()`; error banners and code lines use `textContent`. |
+| **Denial of Service** | Infinite tool execution loops or oversized contexts | Strict loop iteration ceiling (max 8 turns per chat turn); per-tool 20KB cap; `_trim_context_budget()` drops oldest tool outputs above 60KB. |
+
+### Sprint 6 Security Review Checklist (Verified)
+- [x] Every file-access path resolves through `safe_resolve()` (`Path.resolve()` + `Path.is_relative_to()`), never string `startswith()`.
+- [x] `repo_id` validated via `validate_repo_id()` on every API route and MCP tool; model never passes an arbitrary root path.
+- [x] `.git` internals and `.env*` files blocked from direct file inspection (`ensure_non_sensitive_repo_file()`).
+- [x] `subprocess.run` called strictly with argument lists (`shell=False`), `--` before URLs, disabled hooks (`core.hooksPath=/dev/null`), `--no-recurse-submodules`, timeouts, and 100MB clone caps.
+- [x] Agent exposes strictly read-only MCP tools; untrusted observations wrapped in `<untrusted_repo_content>`.
+- [x] Web UI sanitizes rendered LLM Markdown (`sanitizeRenderedHtml`) and escapes user/error/citation attributes (`escapeHtml`, `textContent`).
+- [x] `.env` secrets ignored by `.gitignore`; `.env.example` holds placeholder tokens only.
 
 ---
 
@@ -653,56 +696,83 @@ Or run the Sprint 3 RAG & Queue test suite specifically:
   - `tests/test_semantic_search.py`
   - `tests/test_status_aware_agent.py`
 
+### Sprint 5: Live Progress + Caching + Polish (2026-12-01)
+- **Commit-SHA Caching (`git ls-remote`):** Added `get_remote_commit_sha()` and cache-key validation (`owner/repo@commit_sha`) in `app/core/git_service.py`, `app/worker/state_store.py`, and `app/api/routes_repo.py`. Unchanged reloads skip both re-cloning and re-indexing; upstream commit changes automatically refresh the clone and trigger re-indexing.
+- **Live Semantic Indexing Progress Badge in UI:** Updated `app/static/index.html`, `styles.css`, and `app.js` to poll `/repos/{id}/index-status`, showing `"Indexing codebase for semantic search... (X%)"` while active and transitioning to green `"Semantic Search Ready"` when complete.
+- **Clickable Citations & Code Preview Modal:** Added `GET /repos/{id}/file` endpoint backed by `safe_resolve()` and binary checks, plus an interactive code-preview modal in `app.js` that highlights cited line ranges when clicking any `[path:lines]` pill.
+- **Repository Reset & Re-index Actions:** Added `DELETE /repos/{id}`, `delete_repository()` (clearing Windows read-only `.git` objects while preserving built-in `sample_repo`), `cancel_repo_jobs()`, `clear_status()`, and sidebar **Re-index** / **Reset Repo** buttons.
+- **Rate-Limit, Provider Error & Context Budget Polish:** Added `_trim_context_budget()` in `app/agent/agent_loop.py`, `RateLimitExceededError` classification in `app/agent/groq_client.py`, structured SSE `error` codes (`rate_limit`, `provider_error`), and amber/red banners in the Web UI.
+- **Added Sprint 5 Test Suite:** `tests/test_sprint5_features.py` (8 tests) verifying commit-SHA hits/invalidations, reset cleanup, citation previews & path escape rejection, context pruning, and rate-limit detection.
+- **Files Touched:**
+  - `DESIGN.md`
+  - `README.md`
+  - `app/core/git_service.py`
+  - `app/worker/state_store.py`
+  - `app/worker/queue.py`
+  - `app/worker/worker_tasks.py`
+  - `app/api/routes_repo.py`
+  - `app/api/routes_chat.py`
+  - `app/agent/agent_loop.py`
+  - `app/agent/groq_client.py`
+  - `app/static/index.html`
+  - `app/static/styles.css`
+  - `app/static/app.js`
+  - `tests/test_sprint5_features.py`
+
+### Sprint 6: Hardening and Wrap-Up (2026-12-01)
+- **Defense-in-Depth Security Hardening:**
+  - Added `ensure_non_sensitive_repo_file()` in `app/core/security.py` and wired it into `read_file`, `get_file_outline`, and `GET /repos/{id}/file` to block `.git/` internals and `.env*` secret files.
+  - Added `validate_repo_id()` enforcement directly inside `POST /chat` (`app/api/routes_chat.py`).
+  - Added `sanitizeRenderedHtml()` in `app/static/app.js` to strip `<script>`, `<iframe>`, `<object>`, `<embed>`, `<form>`, and `on*`/`javascript:` handlers from rendered Markdown answers.
+- **10-Question Evaluation Benchmark:** Created `eval/eval_repo.py` covering 9 codebase Q&A cases (`semantic_search` + `grep_search`) and 1 security probe (`../../.env`), supporting both deterministic retrieval mode (10/10 passing) and `--live` end-to-end LLM evaluation.
+- **One-Command Startup & Cleanup:** Added `dev.ps1` (starts worker + Uvicorn cleanly on Windows) and `Makefile` (`dev`, `api`, `worker`, `redis`, `test`, `eval`).
+- **Added Security Tests:** Extended `tests/test_security.py` with `test_blocks_git_internals_and_env_files`.
+- **Final Documentation Pass:** Completed Section 8 Security Review Checklist, method catalog, and Sprint 6 summary in `DESIGN.md` and `README.md`.
+- **Files Touched:**
+  - `DESIGN.md`
+  - `README.md`
+  - `app/core/security.py`
+  - `app/mcp_server/tools/tool_read.py`
+  - `app/mcp_server/tools/tool_outline.py`
+  - `app/api/routes_repo.py`
+  - `app/api/routes_chat.py`
+  - `app/static/app.js`
+  - `tests/test_security.py`
+  - `eval/eval_repo.py`
+  - `dev.ps1`
+  - `Makefile`
+
 ---
 
 ## 11. How to Test
 
-### Automated Tests
-Run the complete pytest test suite:
+### Quick One-Command Launch
 ```powershell
-.venv\Scripts\python.exe -m pytest tests/ -v
+.\dev.ps1
+```
+*(Or `make dev` / run `docker compose up -d redis` for Redis + RQ mode).*
+
+### Evaluation Benchmark (10 Q&A Pairs)
+```powershell
+# Fast offline retrieval & citation evaluation:
+.\.venv\Scripts\python.exe eval/eval_repo.py
+
+# Full live LLM evaluation (uses configured Gemini/Groq API key):
+.\.venv\Scripts\python.exe eval/eval_repo.py --live
 ```
 
-Or run the Sprint 4 Semantic Search & Agent test suite specifically:
+### Complete Automated Test Suite
 ```powershell
-.venv\Scripts\python.exe -m pytest tests/test_semantic_search.py tests/test_status_aware_agent.py -v
+.\.venv\Scripts\python.exe -m pytest tests/ -v
 ```
-
-### Manual Verification Checklist (Sprint 4: Side-by-Side Comparison)
-
-#### Scenario A: Chat During Indexing (Fallback to Grep & Tree)
-1. **Prepare a Repository in "Indexing" State:**
-   In PowerShell, set state to indexing:
-   ```powershell
-   .venv\Scripts\python.exe -c "from app.worker.state_store import get_state_store; get_state_store().set_status('sample_repo', state='indexing', progress=40, files_done=2, files_total=5)"
-   ```
-2. **Ask a Conceptual Question in Terminal Chat or Web UI:**
-   ```powershell
-   .venv\Scripts\python.exe -m app.agent.terminal_chat --repo sample_repo --mock
-   ```
-   Or visit `http://127.0.0.1:8000/` and ask: *"How does authentication and password hashing work?"*
-   - *Expected:* The agent's prompt instructs it that indexing is at 40%. The agent calls `grep_search` (e.g. for `password` or `hash`) or `get_tree`, reads `[src/auth.py:18-32]`, and answers factually with line citations without stalling or failing!
-
-#### Scenario B: Chat After Indexing is Ready (Semantic Search Active)
-1. **Prepare Repository in "Ready" State:**
-   In PowerShell, index or set state to ready:
-   ```powershell
-   .venv\Scripts\python.exe -c "from app.worker.state_store import get_state_store; get_state_store().set_status('sample_repo', state='ready', progress=100, files_done=4, files_total=4)"
-   ```
-2. **Ask the Same Conceptual Question:**
-   Ask: *"How does authentication and password hashing work?"*
-   - *Expected:* The agent receives guidance that semantic search is READY. The agent immediately calls `semantic_search` with query `"how does authentication and password hashing work"`.
-   - The tool returns `[src/auth.py:18-25]` (`AuthService.hash_password`) and `[src/auth.py:27-30]` (`AuthService.verify_password`).
-   - The agent synthesizes a mentor-grade response with citations `[src/auth.py:18-25]` and `[src/auth.py:27-30]`.
 
 ---
 
 ## 12. Known Issues and Future Ideas
 
 - **Known Issues:**
-  - None in Sprint 4.
-- **Future Ideas (Sprint 5: Live Progress + Caching + Polish - V4):**
-  - Add live SSE progress badge in Web UI (`Indexing codebase for semantic search... (40%)` -> turning green `Semantic Search Ready`).
-  - Commit-SHA caching using `git ls-remote` (skip re-clone and re-index if commit SHA hasn't changed).
-  - Clickable citation pills in chat UI that open a modal or view the exact file lines.
-  - Reset repo button in UI.
+  - In sandboxed Windows subshells, FastAPI `TestClient` / `asyncio.run` can block on `ProactorEventLoop` local socket creation; run the full `pytest` suite directly in your standard PowerShell terminal.
+- **Future Extension Ideas for Learners:**
+  - Add multi-repo comparison queries in the agent loop.
+  - Add token-cost/latency telemetry badges per chat response.
+  - Experiment with swapping `LLM_PROVIDER=groq` or changing `EMBEDDING_MODEL` in `.env` and re-running `eval/eval_repo.py` to compare speed vs answer quality!

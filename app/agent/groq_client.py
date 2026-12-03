@@ -1,13 +1,25 @@
 """Groq API client alternative supporting fast open-weight models."""
 
 import json
+import logging
 from typing import Any, Optional
 from groq import Groq
-from tenacity import retry, stop_after_attempt, wait_random_exponential
+from tenacity import retry, stop_after_attempt, wait_random_exponential, retry_if_exception
 
 from app.config import settings
 from app.agent.llm_interface import BaseLLMClient, LLMMessage, LLMResponse, ToolCall
-from app.core.exceptions import LLMProviderError
+from app.core.exceptions import LLMProviderError, RateLimitExceededError
+
+logger = logging.getLogger(__name__)
+
+
+def _is_groq_rate_limit(exception: BaseException) -> bool:
+    """Detect Groq HTTP 429 or temporary overload errors for exponential backoff."""
+    if isinstance(exception, RateLimitExceededError):
+        return True
+    status_code = getattr(exception, "status_code", None)
+    err_str = str(exception).lower()
+    return status_code in (429, 503) or "rate limit" in err_str or "429" in err_str
 
 
 class GroqClient(BaseLLMClient):
@@ -26,6 +38,7 @@ class GroqClient(BaseLLMClient):
     @retry(
         wait=wait_random_exponential(multiplier=1.5, min=2, max=30),
         stop=stop_after_attempt(5),
+        retry=retry_if_exception(_is_groq_rate_limit),
         reraise=True,
     )
     def generate_response(
@@ -92,6 +105,9 @@ class GroqClient(BaseLLMClient):
                 tools=groq_tools,
             )
         except Exception as e:
+            if _is_groq_rate_limit(e):
+                logger.warning("Groq rate limit hit (%s). Retrying...", e)
+                raise RateLimitExceededError(f"Groq free-tier rate limit reached: {e}") from e
             raise LLMProviderError(f"Groq API error: {e}") from e
 
         choice = response.choices[0]

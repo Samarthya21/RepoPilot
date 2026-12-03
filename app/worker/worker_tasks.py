@@ -6,6 +6,7 @@ from typing import Any
 
 from app.config import settings
 from app.core.file_filter import filter_repository_files
+from app.core.git_service import get_commit_sha
 from app.core.security import validate_repo_id
 from app.rag.chunker import chunk_file
 from app.rag.vector_store import get_vector_store
@@ -49,6 +50,8 @@ def process_repository_indexing(repo_id: str, force_reindex: bool = False) -> di
     if force_reindex:
         vector_store.delete_collection(clean_repo_id)
 
+    commit_sha = get_commit_sha(repo_dir)
+
     # 1. Collect eligible files via centralized filter engine
     eligible_files = filter_repository_files(repo_dir)
     files_total = len(eligible_files)
@@ -62,6 +65,7 @@ def process_repository_indexing(repo_id: str, force_reindex: bool = False) -> di
             files_done=0,
             files_total=0,
             chunks_total=0,
+            commit_sha=commit_sha,
         )
         return {"repo_id": clean_repo_id, "status": "ready", "files_indexed": 0, "chunks_indexed": 0}
 
@@ -73,8 +77,9 @@ def process_repository_indexing(repo_id: str, force_reindex: bool = False) -> di
         files_done=0,
         files_total=files_total,
         chunks_total=0,
+        commit_sha=commit_sha,
     )
-    logger.info("Starting indexing for '%s': %d files to process.", clean_repo_id, files_total)
+    logger.info("Starting indexing for '%s' (commit %s): %d files to process.", clean_repo_id, commit_sha[:8], files_total)
 
     files_done = 0
     total_chunks = 0
@@ -103,6 +108,7 @@ def process_repository_indexing(repo_id: str, force_reindex: bool = False) -> di
                 files_done=files_done,
                 files_total=files_total,
                 chunks_total=total_chunks,
+                commit_sha=commit_sha,
             )
             logger.info(
                 "[%s] Indexing: %d/%d files (%d%%) - %s (Total chunks: %d)",
@@ -122,6 +128,7 @@ def process_repository_indexing(repo_id: str, force_reindex: bool = False) -> di
             files_done=files_total,
             files_total=files_total,
             chunks_total=total_chunks,
+            commit_sha=commit_sha,
         )
         logger.info(
             "Indexing complete for '%s': %d files, %d total chunks. Semantic search ready!",

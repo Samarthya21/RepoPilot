@@ -6,7 +6,7 @@ import pytest
 from pathlib import Path
 from app.config import settings
 from app.core.exceptions import InvalidRepoIdError, PathEscapeError
-from app.core.security import safe_resolve, validate_repo_id
+from app.core.security import ensure_non_sensitive_repo_file, safe_resolve, validate_repo_id
 
 
 def test_validate_repo_id_valid():
@@ -97,3 +97,29 @@ def test_safe_resolve_symlink_escape(tmp_path, monkeypatch):
 
     with pytest.raises(PathEscapeError):
         safe_resolve("my_repo", "leak_link.txt")
+
+
+def test_blocks_git_internals_and_env_files(tmp_path, monkeypatch):
+    """Verify .git metadata and .env secret files are blocked from file reading."""
+    from app.mcp_server.tools.tool_read import read_file
+
+    repos_dir = tmp_path / "repos"
+    repo_root = repos_dir / "my_repo"
+    (repo_root / ".git").mkdir(parents=True)
+    (repo_root / ".git" / "config").write_text("[core]\n")
+    (repo_root / ".env").write_text("SECRET=123\n")
+    (repo_root / "README.md").write_text("# Safe\n")
+
+    monkeypatch.setattr(settings, "repos_dir", repos_dir)
+
+    with pytest.raises(PathEscapeError):
+        ensure_non_sensitive_repo_file(repo_root / ".git" / "config", repo_root)
+
+    with pytest.raises(PathEscapeError):
+        ensure_non_sensitive_repo_file(repo_root / ".env", repo_root)
+
+    # read_file tool also returns Security Error
+    assert "Security Error" in read_file("my_repo", ".git/config")
+    assert "Security Error" in read_file("my_repo", ".env")
+    # Normal markdown works
+    assert "# Safe" in read_file("my_repo", "README.md")

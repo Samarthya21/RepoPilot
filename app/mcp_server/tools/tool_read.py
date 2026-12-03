@@ -2,7 +2,7 @@
 
 from pathlib import Path
 from app.config import settings
-from app.core.security import safe_resolve
+from app.core.security import ensure_non_sensitive_repo_file, safe_resolve
 from app.core.file_filter import is_binary_file
 
 
@@ -27,7 +27,9 @@ def read_file(
         Formatted file content with line numbers and truncation messages.
     """
     try:
+        repo_root = safe_resolve(repo_id, "")
         target = safe_resolve(repo_id, file_path)
+        ensure_non_sensitive_repo_file(target, repo_root)
     except Exception as e:
         return f"Security Error: {e}"
 

@@ -48,6 +48,10 @@ def test_setup(tmp_path, monkeypatch):
     monkeypatch.setattr("app.worker.queue.get_queue", lambda: queue)
     monkeypatch.setattr("app.worker.state_store.get_state_store", lambda: state_store)
     monkeypatch.setattr("app.rag.vector_store.get_vector_store", lambda: vector_store)
+    monkeypatch.setattr("app.worker.worker_tasks.get_state_store", lambda: state_store)
+    monkeypatch.setattr("app.worker.worker_tasks.get_vector_store", lambda: vector_store)
+    monkeypatch.setattr("app.api.routes_repo.get_queue", lambda: queue)
+    monkeypatch.setattr("app.api.routes_repo.get_state_store", lambda: state_store)
 
     return {
         "data_dir": data_dir,

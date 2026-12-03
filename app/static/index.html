@@ -19,17 +19,18 @@
                 <span class="logo-icon">⚡</span>
                 <div class="logo-text">
                     <h1>RepoChat</h1>
-                    <span class="tagline">Explore Codebases with AI Agents & MCP</span>
+                    <span class="tagline">Explore Codebases with AI Agents, MCP &amp; Local RAG</span>
                 </div>
             </div>
-            
+
             <div class="header-status">
                 <div id="active-repo-badge" class="badge repo-badge">
                     <span class="status-dot dot-inactive"></span>
                     <span id="active-repo-name">No Repo Loaded</span>
                 </div>
-                <div id="index-status-badge" class="badge status-ready" style="display: none;">
-                    <span>Ready for Chat</span>
+                <div id="index-status-badge" class="badge status-neutral" style="display: none;">
+                    <span id="index-status-spinner" class="spinner badge-spinner" style="display: none;"></span>
+                    <span id="index-status-text">Ready for Chat</span>
                 </div>
             </div>
         </header>
@@ -41,13 +42,13 @@
                 <div class="card repo-loader-card">
                     <h2>Load Public Repository</h2>
                     <p class="subtitle">Enter a GitHub repository URL to clone and chat.</p>
-                    
+
                     <form id="load-repo-form">
                         <div class="input-wrapper">
-                            <input 
-                                type="url" 
-                                id="repo-url-input" 
-                                placeholder="https://github.com/owner/repo" 
+                            <input
+                                type="url"
+                                id="repo-url-input"
+                                placeholder="https://github.com/owner/repo"
                                 required
                             />
                         </div>
@@ -62,8 +63,8 @@
                     <div class="quick-examples">
                         <span class="quick-title">Quick Try:</span>
                         <div class="quick-pills">
-                            <button class="pill-btn" data-url="local://sample_repo">sample_repo (Local)</button>
-                            <button class="pill-btn" data-url="https://github.com/octocat/Hello-World">octocat/Hello-World</button>
+                            <button type="button" class="pill-btn" data-url="local://sample_repo">sample_repo (Local)</button>
+                            <button type="button" class="pill-btn" data-url="https://github.com/octocat/Hello-World">octocat/Hello-World</button>
                         </div>
                     </div>
                 </div>
@@ -79,21 +80,30 @@
                         <span id="info-commit-sha" class="info-val code-font">-</span>
                     </div>
                     <div class="info-row">
-                        <span class="info-label">Indexed Files:</span>
+                        <span class="info-label">Eligible Files:</span>
                         <span id="info-files-count" class="info-val">-</span>
                     </div>
                     <div class="info-row">
-                        <span class="info-label">Status:</span>
+                        <span class="info-label">Chat Status:</span>
                         <span id="info-status" class="info-val text-success">Unlocked</span>
+                    </div>
+                    <div class="info-row">
+                        <span class="info-label">Semantic Index:</span>
+                        <span id="info-index-state" class="info-val">Pending</span>
+                    </div>
+
+                    <div class="repo-actions">
+                        <button type="button" id="reindex-btn" class="btn btn-secondary">Re-index</button>
+                        <button type="button" id="reset-repo-btn" class="btn btn-danger">Reset Repo</button>
                     </div>
                 </div>
 
                 <div class="card hint-card">
                     <h3>💡 How it works</h3>
                     <ul class="hint-list">
-                        <li><strong>Safe Clone:</strong> Cloned in seconds using shallow <code>--depth 1</code>.</li>
-                        <li><strong>Instant Chat:</strong> Chat unlocks immediately with file reading and regex tools.</li>
-                        <li><strong>Strict Citations:</strong> Answers cite exact file paths and line numbers <code>[path:line-range]</code>.</li>
+                        <li><strong>Commit-SHA Cache:</strong> Re-loading an unchanged commit skips clone &amp; index via <code>git ls-remote</code>.</li>
+                        <li><strong>Instant Chat:</strong> Unlocks immediately while the background worker builds local vectors.</li>
+                        <li><strong>Clickable Citations:</strong> Click any <code>[path:lines]</code> pill in answers to inspect the exact source lines.</li>
                     </ul>
                 </div>
             </aside>
@@ -115,15 +125,15 @@
                 <!-- Input Footer -->
                 <div class="chat-input-wrapper">
                     <div class="suggested-prompts" id="suggested-prompts">
-                        <button class="prompt-chip">What is the high-level architecture?</button>
-                        <button class="prompt-chip">How does authentication work?</button>
-                        <button class="prompt-chip">Show me the file outline of main components</button>
+                        <button type="button" class="prompt-chip">What is the high-level architecture?</button>
+                        <button type="button" class="prompt-chip">How does authentication work?</button>
+                        <button type="button" class="prompt-chip">Show me the file outline of main components</button>
                     </div>
 
                     <form id="chat-form" class="chat-form">
-                        <textarea 
-                            id="user-input" 
-                            rows="2" 
+                        <textarea
+                            id="user-input"
+                            rows="2"
                             placeholder="Ask a question about the repository... (Shift+Enter for new line)"
                             disabled
                         ></textarea>
@@ -134,6 +144,23 @@
                 </div>
             </section>
         </main>
+    </div>
+
+    <!-- Code Citation Preview Modal -->
+    <div id="citation-modal" class="modal-backdrop" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="modal-file-title">
+        <div class="modal-dialog">
+            <div class="modal-header">
+                <div class="modal-title-group">
+                    <span class="modal-icon">📄</span>
+                    <span id="modal-file-title" class="modal-file-title code-font">file.py</span>
+                    <span id="modal-line-badge" class="badge modal-line-badge">Lines 1-10</span>
+                </div>
+                <button type="button" id="modal-close-btn" class="modal-close-btn" aria-label="Close code preview">&times;</button>
+            </div>
+            <div class="modal-body" id="modal-code-body">
+                <div class="modal-loading">Loading snippet...</div>
+            </div>
+        </div>
     </div>
 
     <script src="/static/app.js"></script>
